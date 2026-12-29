@@ -2039,13 +2039,24 @@ def _extract_col_name(row, fallback_idx: int) -> str | None:
     except Exception:
         return getattr(row, "column_name", None) or getattr(row, "name", None)
 
+def _row_col_name(row, index: int, key: str):
+    if isinstance(row, dict):
+        return row.get(key)
+    mapping = getattr(row, "_mapping", None)
+    if mapping is not None and key in mapping:
+        return mapping[key]
+    try:
+        return row[index]
+    except Exception:
+        return getattr(row, key, None)
+
+
 def _get_users_columns(db) -> set[str]:
     bind = getattr(db, "get_bind", lambda: None)()
-    dialect = getattr(getattr(bind, "dialect", None), "name", "") or ""
+    dialect = (getattr(getattr(bind, "dialect", None), "name", "") or "").lower()
     if not dialect:
         import os
-        db_url = (os.getenv("DATABASE_URL") or "").lower()
-        if "postgres" in db_url:
+        if "postgres" in (os.getenv("DATABASE_URL") or "").lower():
             dialect = "postgresql"
 
     if dialect == "postgresql":
@@ -2053,19 +2064,19 @@ def _get_users_columns(db) -> set[str]:
             "SELECT column_name FROM information_schema.columns "
             "WHERE table_schema = 'public' AND table_name = 'users'"
         ).fetchall()
-        cols = {_extract_col_name(r, 0) for r in rows}
+        cols = {_row_col_name(r, 0, "column_name") for r in rows}
         return {c for c in cols if c}
 
     try:
         rows = db.execute("PRAGMA table_info(users)").fetchall()
-        cols = {_extract_col_name(r, 1) for r in rows}
+        cols = {_row_col_name(r, 1, "name") for r in rows}
         return {c for c in cols if c}
     except Exception:
         rows = db.execute(
             "SELECT column_name FROM information_schema.columns "
             "WHERE table_schema = 'public' AND table_name = 'users'"
         ).fetchall()
-        cols = {_extract_col_name(r, 0) for r in rows}
+        cols = {_row_col_name(r, 0, "column_name") for r in rows}
         return {c for c in cols if c}
 
 
