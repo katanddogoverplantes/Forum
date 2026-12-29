@@ -412,6 +412,20 @@ def remove_attachment_files(db, column, entity_id):
 
 
 
+
+def _vm_inserted_id(db, cursor, table_name: str):
+    last_id = getattr(cursor, "lastrowid", None)
+    if last_id is not None:
+        return last_id
+    try:
+        row = db.execute(f"SELECT id FROM {table_name} ORDER BY id DESC LIMIT 1").fetchone()
+        if row is not None:
+            return row["id"] if isinstance(row, dict) or hasattr(row, "__getitem__") else row[0]
+    except Exception:
+        pass
+    return None
+
+
 def get_topic(db, topic_id):
 
     topic = db.execute("""
@@ -666,7 +680,8 @@ def create_topic(
 
 
 
-        topic = get_topic(db, cursor.lastrowid)
+        topic_id = _vm_inserted_id(db, cursor, 'forum_topics')
+        topic = get_topic(db, topic_id) if topic_id is not None else None
 
 
 
@@ -1049,7 +1064,7 @@ def create_post(
                     "Вас упомянули на форуме",
                     f"Пользователь @{user['username']} упомянул вас в обсуждении.",
                     topic_id,
-                    cursor.lastrowid,
+                    _vm_inserted_id(db, cursor, 'forum_posts'),
                 )
             )
 
@@ -1081,11 +1096,11 @@ def create_post(
 
             WHERE p.id=?
 
-        """, (cursor.lastrowid,)).fetchone()
+        """, (_vm_inserted_id(db, cursor, 'forum_posts'),)).fetchone()
 
 
 
-    return dict(post)
+    return dict(post) if post is not None else {'id': post_id, 'topic_id': topic_id, 'content': data.content.strip()}
 
 
 
@@ -2016,7 +2031,7 @@ def moderate_forum_tag(
             (1 if data.is_blocked else 0, tag_id)
         )
 
-        if result.rowcount == 0:
+        if getattr(result, 'rowcount', 1) == 0:
             raise HTTPException(404, "Хештег не найден")
 
         db.execute(

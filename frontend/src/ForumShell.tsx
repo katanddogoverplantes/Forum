@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "react";
-import { api, getForumTopicTags, getPopularForumTags, getForumTags, getForumTagTopics, setForumTopicTags, reportForumTag, type ForumTag, type ForumCategory, type ForumTopic, type ForumPost, type Profile, type PublicProfile, type PublicProfileFriend, type Notification, type SearchResults, type PrivacySettings, getForumUsers} from "./api";
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
+import { api, getForumTopicTags, getPopularForumTags, getForumTags, getForumTagTopics, setForumTopicTags, reportForumTag, type ForumTag, type ForumCategory, type ForumTopic, type ForumPost, type Profile, type PublicProfile, type PublicProfileFriend, type Notification, type SearchResults, type PrivacySettings, type AccountDeletionStatus, getForumUsers} from "./api";
 import "./ForumShell.css";
 import { ForumAttachmentPreview, TopicAttachmentPreview } from "./ForumAttachmentPreview";
 
@@ -11,11 +11,18 @@ function AttachmentList({
   onDownload: (id: number, name: string) => void;
 }) {
   if (!attachments?.length) return null;
+  const downloadable = attachments.filter((file) => {
+    const mime = String(file.content_type || "").toLowerCase();
+    const extension = file.original_name.split(".").pop()?.toLowerCase() || "";
+    const mediaExtension = ["jpg", "jpeg", "png", "gif", "webp", "bmp", "mp4", "webm", "mov", "m4v", "ogv", "mp3", "wav", "ogg", "m4a", "aac", "flac"];
+    return !(mime.startsWith("image/") || mime.startsWith("video/") || mime.startsWith("audio/") || mediaExtension.includes(extension));
+  });
+  if (!downloadable.length) return null;
 
   return (
     <div className="forum-attachments">
-      <strong>Вложения ({attachments.length})</strong>
-      {attachments.map((file) => (
+      <strong>Документы ({downloadable.length})</strong>
+      {downloadable.map((file) => (
         <button
           type="button"
           className="forum-attachment"
@@ -82,6 +89,71 @@ type Props = {
   onNavigate: (section: Page) => void;
 };
 
+function usesHashBasedRoutes(): boolean {
+  return window.location.protocol === "file:" ||
+    window.location.protocol === "capacitor:" ||
+    window.location.protocol === "ionic:" ||
+    window.location.hash.startsWith("#/");
+}
+
+function topicRouteFromAddress(): { id: number; slug: string; section: "forum" | "news" | "articles" } | null {
+  const url = new URL(window.location.href);
+  const path = url.hash.startsWith("#/")
+    ? url.hash.slice(1).split("?")[0]
+    : url.pathname;
+  const match = path.match(/^\/(forum|news|articles)\/(.+)-(\d+)\/?$/i);
+  if (!match) return null;
+  return { section: match[1].toLowerCase() as "forum" | "news" | "articles", slug: match[2], id: Number(match[3]) };
+}
+
+function createRouteFromAddress(): { section: "forum" | "news" | "articles" } | null {
+  const url = new URL(window.location.href);
+  const path = url.hash.startsWith("#/") ? url.hash.slice(1).split("?")[0] : url.pathname;
+  const match = path.match(/^\/(forum|news|articles)\/new\/?$/i);
+  return match ? { section: match[1].toLowerCase() as "forum" | "news" | "articles" } : null;
+}
+
+function topicPostIdFromAddress(): number | null {
+  const url = new URL(window.location.href);
+  if (usesHashBasedRoutes()) {
+    const hashQuery = url.hash.includes("?") ? url.hash.slice(url.hash.indexOf("?") + 1) : "";
+    const hashParams = new URLSearchParams(hashQuery);
+    const value = Number(url.searchParams.get("post") || hashParams.get("post"));
+    return Number.isInteger(value) && value > 0 ? value : null;
+  }
+  const match = url.hash.match(/^#post-(\d+)$/);
+  return match ? Number(match[1]) : null;
+}
+
+function topicRouteLocation(topic: Pick<ForumTopic, "id" | "title" | "category_slug">, page: Page, postId: number | null = null): string {
+  const url = new URL(window.location.href);
+  url.searchParams.delete("topic");
+  const base = topic.category_slug === "gaming-news" || page === "news"
+    ? "/news"
+    : topic.category_slug === "guides" || page === "articles"
+      ? "/articles"
+      : "/forum";
+  const route = `${base}/${topicTitleToSlug(topic.title)}-${topic.id}`;
+
+  if (usesHashBasedRoutes()) {
+    url.searchParams.delete("post");
+    if (postId) url.searchParams.set("post", String(postId));
+    url.hash = route;
+  } else {
+    url.pathname = route;
+    url.hash = postId ? `post-${postId}` : "";
+  }
+
+  return url.pathname + url.search + url.hash;
+}
+
+function writeTopicRoute(topic: Pick<ForumTopic, "id" | "title" | "category_slug">, page: Page, postId: number | null = null, replace = false): void {
+  const target = topicRouteLocation(topic, page, postId);
+  const state = { ...(window.history.state || {}), viamucusTopicRoute: true };
+  if (replace) window.history.replaceState(state, "", target);
+  else window.history.pushState(state, "", target);
+}
+
 function formatDate(value: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
@@ -104,6 +176,583 @@ function formatDateOnly(value: string) {
   });
 }
 
+function escapeEditorHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function safeRichUrl(value: string, image = false): string | null {
+  const candidate = value.trim();
+  if (/^https?:\/\//i.test(candidate)) return candidate;
+  if (!image && /^mailto:/i.test(candidate)) return candidate;
+  if (!image && candidate.startsWith("/") && !candidate.startsWith("//")) return candidate;
+  return null;
+}
+
+function sanitizeRichHtml(value: string): string {
+  const parsed = new DOMParser().parseFromString(value, "text/html");
+  const allowed = new Set([
+    "p", "div", "br", "strong", "b", "em", "i", "u", "s", "del",
+    "h2", "h3", "h4", "ul", "ol", "li", "blockquote", "pre", "code",
+    "a", "img", "hr"
+  ]);
+  const blocked = new Set(["script", "style", "iframe", "object", "embed", "svg", "math"]);
+
+  const serialize = (node: Node): string => {
+    if (node.nodeType === 3) return escapeEditorHtml(node.nodeValue || "");
+    if (node.nodeType !== 1) return "";
+    const element = node as HTMLElement;
+    const tag = element.tagName.toLowerCase();
+    if (blocked.has(tag)) return "";
+    const children = Array.from(element.childNodes).map(serialize).join("");
+    if (tag === "span") {
+      const style = (element.getAttribute("style") || "").toLowerCase();
+      let formatted = children;
+      if (/font-weight\s*:\s*(bold|[6-9]00|[6-9]50)/i.test(style)) formatted = `<strong>${formatted}</strong>`;
+      if (/font-style\s*:\s*italic/i.test(style)) formatted = `<em>${formatted}</em>`;
+      const decoration = style.match(/text-decoration(?:-line)?\s*:\s*([^;]+)/i)?.[1] || "";
+      if (/underline/i.test(decoration)) formatted = `<u>${formatted}</u>`;
+      if (/line-through/i.test(decoration)) formatted = `<s>${formatted}</s>`;
+      return formatted;
+    }
+    if (!allowed.has(tag)) return children;
+
+    if (tag === "img") {
+      const src = safeRichUrl(element.getAttribute("src") || "", true);
+      if (!src) return "";
+      const alt = escapeEditorHtml(element.getAttribute("alt") || "Иллюстрация к статье");
+      return `<img src="${escapeEditorHtml(src)}" alt="${alt}">`;
+    }
+    if (tag === "a") {
+      const href = safeRichUrl(element.getAttribute("href") || "");
+      if (!href) return children;
+      return `<a href="${escapeEditorHtml(href)}">${children}</a>`;
+    }
+    if (tag === "br" || tag === "hr") return `<${tag}>`;
+    const normalizedTag = tag === "b" ? "strong" : tag === "i" ? "em" : tag === "del" ? "s" : tag;
+    return `<${normalizedTag}>${children}</${normalizedTag}>`;
+  };
+
+  return Array.from(parsed.body.childNodes).map(serialize).join("");
+}
+
+function markdownInlineToEditorHtml(value: string): string {
+  let html = escapeEditorHtml(value);
+  html = html.replace(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g,
+    (_all, alt: string, url: string) => `<img src="${url}" alt="${alt}">`);
+  html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
+    (_all, label: string, url: string) => `<a href="${url}">${label}</a>`);
+  html = html.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+  html = html.replace(/__(.+?)__/g, "<u>$1</u>");
+  html = html.replace(/~~(.+?)~~/g, "<s>$1</s>");
+  html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
+  html = html.replace(/\*(.+?)\*/g, "<em>$1</em>");
+  html = html.replace(/(^|\s)_(.+?)_(?=\s|$)/g, "$1<em>$2</em>");
+  return html;
+}
+
+function markdownToEditorHtml(value: string): string {
+  if (!value.trim()) return "";
+  if (/<(?:p|div|strong|b|em|i|u|s|del|h[1-6]|ul|ol|li|blockquote|pre|code|a|img|br|hr)\b/i.test(value)) {
+    return sanitizeRichHtml(value);
+  }
+
+  const lines = value.replace(/\r/g, "").split("\n");
+  const blocks: string[] = [];
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index];
+    if (!line.trim()) { index += 1; continue; }
+
+    if (line.startsWith("```")) {
+      const code: string[] = [];
+      index += 1;
+      while (index < lines.length && !lines[index].startsWith("```")) code.push(lines[index++]);
+      if (index < lines.length) index += 1;
+      blocks.push(`<pre><code>${escapeEditorHtml(code.join("\n"))}</code></pre>`);
+      continue;
+    }
+
+    const heading = line.match(/^(#{1,3})\s+(.+)$/);
+    if (heading) {
+      const level = heading[1].length === 1 ? 2 : heading[1].length + 1;
+      blocks.push(`<h${level}>${markdownInlineToEditorHtml(heading[2])}</h${level}>`);
+      index += 1;
+      continue;
+    }
+
+    if (/^\s*[-*]\s+/.test(line)) {
+      const items: string[] = [];
+      while (index < lines.length && /^\s*[-*]\s+/.test(lines[index])) {
+        items.push(`<li>${markdownInlineToEditorHtml(lines[index].replace(/^\s*[-*]\s+/, ""))}</li>`);
+        index += 1;
+      }
+      blocks.push(`<ul>${items.join("")}</ul>`);
+      continue;
+    }
+
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const items: string[] = [];
+      while (index < lines.length && /^\s*\d+\.\s+/.test(lines[index])) {
+        items.push(`<li>${markdownInlineToEditorHtml(lines[index].replace(/^\s*\d+\.\s+/, ""))}</li>`);
+        index += 1;
+      }
+      blocks.push(`<ol>${items.join("")}</ol>`);
+      continue;
+    }
+
+    if (/^>\s?/.test(line)) {
+      const quote: string[] = [];
+      while (index < lines.length && /^>\s?/.test(lines[index])) {
+        quote.push(`<p>${markdownInlineToEditorHtml(lines[index].replace(/^>\s?/, ""))}</p>`);
+        index += 1;
+      }
+      blocks.push(`<blockquote>${quote.join("")}</blockquote>`);
+      continue;
+    }
+
+    const paragraph: string[] = [];
+    while (index < lines.length && lines[index].trim() &&
+      !/^(#{1,3})\s+/.test(lines[index]) &&
+      !/^\s*[-*]\s+/.test(lines[index]) &&
+      !/^\s*\d+\.\s+/.test(lines[index]) &&
+      !/^>\s?/.test(lines[index]) &&
+      !lines[index].startsWith("```")) {
+      paragraph.push(markdownInlineToEditorHtml(lines[index++]));
+    }
+    blocks.push(`<p>${paragraph.join("<br>")}</p>`);
+  }
+  return sanitizeRichHtml(blocks.join(""));
+}
+
+function normalizeRichText(value: string): string {
+  const parsed = new DOMParser().parseFromString(sanitizeRichHtml(value), "text/html");
+  const convertTextNodes = (node: Node, insideCode = false) => {
+    if (node.nodeType === 3) {
+      if (insideCode || !node.nodeValue || !/[*_~`]/.test(node.nodeValue)) return;
+      const holder = document.createElement("span");
+      holder.innerHTML = markdownInlineToEditorHtml(node.nodeValue);
+      const fragment = document.createDocumentFragment();
+      while (holder.firstChild) fragment.appendChild(holder.firstChild);
+      node.parentNode?.replaceChild(fragment, node);
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const tag = (node as HTMLElement).tagName.toLowerCase();
+    const nestedCode = insideCode || tag === "code" || tag === "pre";
+    Array.from(node.childNodes).forEach((child) => convertTextNodes(child, nestedCode));
+  };
+  Array.from(parsed.body.childNodes).forEach((node) => convertTextNodes(node));
+  return sanitizeRichHtml(parsed.body.innerHTML);
+}
+
+function richTextPlainLength(value: string): number {
+  const parsed = new DOMParser().parseFromString(normalizeRichText(value), "text/html");
+  return (parsed.body.textContent || "").trim().length;
+}
+
+function RichTextEditor({
+  value,
+  onChange,
+  articleMode = false,
+  placeholder = "Введите текст публикации...",
+  maxLength = 20000,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  articleMode?: boolean;
+  placeholder?: string;
+  maxLength?: number;
+}) {
+  const editorRef = useRef<HTMLDivElement>(null);
+  const lastValueRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor || lastValueRef.current === value) return;
+    editor.innerHTML = markdownToEditorHtml(value);
+    lastValueRef.current = value;
+  }, [value]);
+
+  const publishEditor = (normalize = false) => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    const html = normalize ? normalizeRichText(editor.innerHTML) : sanitizeRichHtml(editor.innerHTML);
+    if (richTextPlainLength(html) > maxLength) {
+      editor.innerHTML = markdownToEditorHtml(lastValueRef.current || "");
+      return;
+    }
+    if (normalize) editor.innerHTML = html;
+    lastValueRef.current = html;
+    onChange(html);
+  };
+
+  const execute = (command: string, commandValue?: string) => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    editor.focus();
+    document.execCommand(command, false, commandValue);
+    publishEditor();
+  };
+
+  const clearEditor = () => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    editor.innerHTML = "";
+    lastValueRef.current = "";
+    onChange("");
+    editor.focus();
+  };
+
+  const createLink = () => {
+    const raw = window.prompt("Введите адрес ссылки (https://...):");
+    if (!raw) return;
+    const safe = safeRichUrl(raw);
+    if (!safe) {
+      window.alert("Введите корректную ссылку с http://, https:// или mailto:.");
+      return;
+    }
+    execute("createLink", safe);
+  };
+
+  const insertPhotoTemplate = () => {
+    const template = [
+      "<h2>Разбор фотографии</h2>",
+      "<p><strong>Что изображено:</strong> опишите главный объект и ситуацию.</p>",
+      "<p><strong>Ключевые детали:</strong> перечислите важные элементы снимка.</p>",
+      "<p><strong>Композиция и ракурс:</strong> объясните расположение объектов и точку съёмки.</p>",
+      "<p><strong>Свет и цвет:</strong> разберите освещение, оттенки и контраст.</p>",
+      "<p><strong>Контекст:</strong> добавьте важную информацию для читателя.</p>",
+      "<p><strong>Вывод:</strong> сформулируйте результат разбора.</p>",
+    ].join("");
+    execute("insertHTML", template);
+  };
+
+  const button = (label: string, title: string, action: () => void) => (
+    <button
+      type="button"
+      title={title}
+      aria-label={title}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={action}
+    >{label}</button>
+  );
+
+  return (
+    <div className="viamucus-wysiwyg-editor">
+      <div className="viamucus-rich-toolbar" role="toolbar" aria-label="Форматирование текста">
+        {button("Жирный", "Жирный текст", () => execute("bold"))}
+        {button("Курсив", "Курсивный текст", () => execute("italic"))}
+        {button("Подчеркнуть", "Подчёркнутый текст", () => execute("underline"))}
+        {button("Зачеркнуть", "Зачёркнутый текст", () => execute("strikeThrough"))}
+        <span className="viamucus-rich-toolbar-divider" />
+        {button("Заголовок", "Заголовок второго уровня", () => execute("formatBlock", "<h2>"))}
+        {button("Список", "Маркированный список", () => execute("insertUnorderedList"))}
+        {button("1. Список", "Нумерованный список", () => execute("insertOrderedList"))}
+        {button("Цитата", "Блок цитаты", () => execute("formatBlock", "<blockquote>"))}
+        {button("Код", "Блок кода", () => execute("formatBlock", "<pre>"))}
+        {button("Ссылка", "Добавить ссылку", createLink)}
+        {button("Очистить", "Очистить весь текст редактора", clearEditor)}
+        {articleMode && <span className="viamucus-rich-toolbar-divider" />}
+        {articleMode && button("Разбор фото", "Вставить структуру разбора фотографии", insertPhotoTemplate)}
+      </div>
+      <div
+        ref={editorRef}
+        className="viamucus-rich-textarea viamucus-wysiwyg-surface"
+        contentEditable
+        suppressContentEditableWarning
+        role="textbox"
+        aria-multiline="true"
+        data-placeholder={placeholder}
+        onInput={() => publishEditor()}
+        onBlur={() => publishEditor(true)}
+        onPaste={(event) => {
+          event.preventDefault();
+          const html = event.clipboardData.getData("text/html");
+          const plain = event.clipboardData.getData("text/plain");
+          const safe = html
+            ? sanitizeRichHtml(html)
+            : `<p>${escapeEditorHtml(plain).replace(/\r?\n/g, "<br>")}</p>`;
+          editorRef.current?.focus();
+          document.execCommand("insertHTML", false, safe);
+          publishEditor();
+        }}
+      />
+    </div>
+  );
+}
+
+function SelectedImagePreviews({
+  files,
+  onRemove,
+}: {
+  files: File[];
+  onRemove: (index: number) => void;
+}) {
+  const [items, setItems] = useState<{ file: File; url: string; kind: "image" | "video" }[]>([]);
+  const [activePreview, setActivePreview] = useState<{ url: string; name: string; kind: "image" | "video" } | null>(null);
+  const [previewZoom, setPreviewZoom] = useState(100);
+
+  useEffect(() => {
+    const created = files.map((file) => ({
+      file,
+      url: URL.createObjectURL(file),
+      kind: file.type.startsWith("video/") ? "video" as const : "image" as const,
+    }));
+    setItems(created);
+    setActivePreview(null);
+    return () => created.forEach((item) => URL.revokeObjectURL(item.url));
+  }, [files]);
+
+  useEffect(() => {
+    if (!activePreview) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setActivePreview(null);
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [activePreview]);
+
+  if (!files.length) return null;
+  return (
+    <>
+      <div className="article-selected-previews" aria-label="Предпросмотр выбранных файлов">
+        {items.map((item, index) => (
+          <div className="article-selected-preview" key={`${item.file.name}-${item.file.lastModified}-${index}`}>
+            {item.kind === "video" ? (
+              <video className="article-selected-preview-media" src={item.url} controls preload="metadata" />
+            ) : (
+              <button
+                type="button"
+                className="article-selected-preview-open"
+                onClick={() => { setPreviewZoom(100); setActivePreview({ url: item.url, name: item.file.name, kind: item.kind }); }}
+                title="Открыть фотографию в полном размере"
+              >
+                <img src={item.url} alt={item.file.name} />
+                <span>Предпросмотр</span>
+              </button>
+            )}
+            <div className="article-selected-preview-meta">
+              <span title={item.file.name}>{item.file.name}</span>
+              <small>{(item.file.size / 1024 / 1024).toFixed(2)} МБ</small>
+              <button type="button" onClick={() => onRemove(index)}>Убрать</button>
+            </div>
+          </div>
+        ))}
+      </div>
+      {activePreview && (
+        <div className="viamucus-preview-backdrop article-selected-preview-backdrop" role="dialog" aria-modal="true" aria-label="Предпросмотр фотографии" onClick={() => setActivePreview(null)}>
+          <div className="viamucus-preview-dialog article-selected-preview-dialog" onClick={(event) => event.stopPropagation()}>
+            <div className="viamucus-preview-header">
+              <strong>{activePreview.name}</strong>
+              <button type="button" onClick={() => setActivePreview(null)}>Закрыть</button>
+            </div>
+            <div className="viamucus-preview-zoom" aria-label="Масштаб фотографии">
+              <button type="button" onClick={() => setPreviewZoom((value) => Math.max(25, value - 5))} aria-label="Уменьшить">−</button>
+              <input type="range" min="25" max="150" step="5" value={previewZoom} onChange={(event) => setPreviewZoom(Number(event.target.value))} />
+              <strong>{previewZoom}%</strong>
+              <button type="button" onClick={() => setPreviewZoom((value) => Math.min(150, value + 5))} aria-label="Увеличить">+</button>
+              <button type="button" onClick={() => setPreviewZoom(100)}>100%</button>
+            </div>
+            <div className="viamucus-preview-content" onWheel={(event) => { event.preventDefault(); setPreviewZoom((value) => Math.max(25, Math.min(150, value + (event.deltaY < 0 ? 5 : -5)))); }}>
+              <img src={activePreview.url} alt={activePreview.name} style={{ width: `${previewZoom}%`, maxWidth: "none", height: "auto", maxHeight: "none", objectFit: "contain" }} />
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+function renderInlineRichText(value: string, keyPrefix: string): ReactNode[] {
+  const tokenPattern = /(!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\))|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|\*\*(.+?)\*\*|__(.+?)__|~~(.+?)~~|`([^`]+)`|\*(.+?)\*|_([^_]+)_/g;
+  const output: ReactNode[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let tokenIndex = 0;
+
+  while ((match = tokenPattern.exec(value)) !== null) {
+    if (match.index > lastIndex) {
+      output.push(value.slice(lastIndex, match.index));
+    }
+    const key = `${keyPrefix}-${tokenIndex++}`;
+    if (match[1]) {
+      output.push(<img key={key} className="article-inline-image" src={match[3]} alt={match[2] || "Иллюстрация к статье"} loading="lazy" />);
+    } else if (match[4]) {
+      output.push(<a key={key} href={match[5]} target="_blank" rel="noopener noreferrer">{match[4]}</a>);
+    } else if (match[6]) {
+      output.push(<strong key={key}>{match[6]}</strong>);
+    } else if (match[7]) {
+      output.push(<u key={key}>{match[7]}</u>);
+    } else if (match[8]) {
+      output.push(<s key={key}>{match[8]}</s>);
+    } else if (match[9]) {
+      output.push(<code key={key}>{match[9]}</code>);
+    } else if (match[10]) {
+      output.push(<em key={key}>{match[10]}</em>);
+    } else if (match[11]) {
+      output.push(<em key={key}>{match[11]}</em>);
+    }
+    lastIndex = tokenPattern.lastIndex;
+  }
+
+  if (lastIndex < value.length) output.push(value.slice(lastIndex));
+  return output;
+}
+
+function renderSafeHtmlNode(node: Node, key: string): ReactNode {
+  if (node.nodeType === 3) return node.nodeValue;
+  if (node.nodeType !== 1) return null;
+  const element = node as HTMLElement;
+  const tag = element.tagName.toLowerCase();
+  if (["script", "style", "iframe", "object", "embed", "svg", "math"].includes(tag)) return null;
+  const children = Array.from(element.childNodes).map((child, index) => renderSafeHtmlNode(child, `${key}-${index}`));
+
+  if (tag === "img") {
+    const src = safeRichUrl(element.getAttribute("src") || "", true);
+    if (!src) return null;
+    return <img key={key} className="article-inline-image" src={src} alt={element.getAttribute("alt") || "Иллюстрация к статье"} loading="lazy" />;
+  }
+  if (tag === "a") {
+    const href = safeRichUrl(element.getAttribute("href") || "");
+    if (!href) return <>{children}</>;
+    return <a key={key} href={href} target={href.startsWith("/") ? undefined : "_blank"} rel="noopener noreferrer">{children}</a>;
+  }
+  switch (tag) {
+    case "p": return <p key={key}>{children}</p>;
+    case "div": return <div key={key}>{children}</div>;
+    case "br": return <br key={key} />;
+    case "hr": return <hr key={key} />;
+    case "strong": case "b": return <strong key={key}>{children}</strong>;
+    case "em": case "i": return <em key={key}>{children}</em>;
+    case "u": return <u key={key}>{children}</u>;
+    case "s": case "del": return <s key={key}>{children}</s>;
+    case "h1": case "h2": return <h2 key={key}>{children}</h2>;
+    case "h3": return <h3 key={key}>{children}</h3>;
+    case "h4": case "h5": case "h6": return <h4 key={key}>{children}</h4>;
+    case "ul": return <ul key={key}>{children}</ul>;
+    case "ol": return <ol key={key}>{children}</ol>;
+    case "li": return <li key={key}>{children}</li>;
+    case "blockquote": return <blockquote key={key}>{children}</blockquote>;
+    case "pre": return <pre key={key}>{children}</pre>;
+    case "code": return <code key={key}>{children}</code>;
+    default: return <>{children}</>;
+  }
+}
+
+function renderSafeHtml(value: string): ReactNode[] {
+  const container = document.createElement("div");
+  container.innerHTML = sanitizeRichHtml(value);
+  return Array.from(container.childNodes).map((node, index) => renderSafeHtmlNode(node, `safe-html-${index}`));
+}
+
+function renderRichText(value: string): ReactNode {
+  if (/<(?:p|div|strong|b|em|i|u|s|del|h[1-6]|ul|ol|li|blockquote|pre|code|a|img|br|hr)\b/i.test(value)) {
+    return <div className="viamucus-rich-content">{renderSafeHtml(value)}</div>;
+  }
+  const lines = value.replace(/\r/g, "").split("\n");
+  const blocks: ReactNode[] = [];
+  let index = 0;
+
+  while (index < lines.length) {
+    const line = lines[index];
+    if (!line.trim()) { index += 1; continue; }
+
+    if (line.startsWith("```")) {
+      const codeLines: string[] = [];
+      index += 1;
+      while (index < lines.length && !lines[index].startsWith("```")) {
+        codeLines.push(lines[index++]);
+      }
+      if (index < lines.length) index += 1;
+      blocks.push(<pre key={`code-${index}`}><code>{codeLines.join("\n")}</code></pre>);
+      continue;
+    }
+
+    const heading = line.match(/^(#{1,3})\s+(.+)$/);
+    if (heading) {
+      const content = renderInlineRichText(heading[2], `heading-${index}`);
+      const key = `heading-block-${index++}`;
+      if (heading[1].length === 1) blocks.push(<h2 key={key}>{content}</h2>);
+      else if (heading[1].length === 2) blocks.push(<h3 key={key}>{content}</h3>);
+      else blocks.push(<h4 key={key}>{content}</h4>);
+      continue;
+    }
+
+    if (/^\s*[-*]\s+/.test(line)) {
+      const items: ReactNode[] = [];
+      while (index < lines.length && /^\s*[-*]\s+/.test(lines[index])) {
+        items.push(<li key={`ul-${index}`}>{renderInlineRichText(lines[index].replace(/^\s*[-*]\s+/, ""), `ul-line-${index}`)}</li>);
+        index += 1;
+      }
+      blocks.push(<ul key={`ul-block-${index}`}>{items}</ul>);
+      continue;
+    }
+
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const items: ReactNode[] = [];
+      while (index < lines.length && /^\s*\d+\.\s+/.test(lines[index])) {
+        items.push(<li key={`ol-${index}`}>{renderInlineRichText(lines[index].replace(/^\s*\d+\.\s+/, ""), `ol-line-${index}`)}</li>);
+        index += 1;
+      }
+      blocks.push(<ol key={`ol-block-${index}`}>{items}</ol>);
+      continue;
+    }
+
+    if (/^>\s?/.test(line)) {
+      const quoteLines: string[] = [];
+      while (index < lines.length && /^>\s?/.test(lines[index])) {
+        quoteLines.push(lines[index].replace(/^>\s?/, ""));
+        index += 1;
+      }
+      blocks.push(<blockquote key={`quote-${index}`}>{quoteLines.map((quoteLine, quoteIndex) => <p key={quoteIndex}>{renderInlineRichText(quoteLine, `quote-${index}-${quoteIndex}`)}</p>)}</blockquote>);
+      continue;
+    }
+
+    if (/^\s*(---|\*\*\*)\s*$/.test(line)) {
+      blocks.push(<hr key={`hr-${index++}`} />);
+      continue;
+    }
+
+    const paragraph: string[] = [];
+    while (index < lines.length && lines[index].trim() &&
+      !/^(#{1,3})\s+/.test(lines[index]) &&
+      !/^\s*[-*]\s+/.test(lines[index]) &&
+      !/^\s*\d+\.\s+/.test(lines[index]) &&
+      !/^>\s?/.test(lines[index]) &&
+      !/^\s*(---|\*\*\*)\s*$/.test(lines[index]) &&
+      !lines[index].startsWith("```")) {
+      paragraph.push(lines[index++]);
+    }
+    blocks.push(<p key={`paragraph-${index}`}>{renderInlineRichText(paragraph.join(" "), `paragraph-${index}`)}</p>);
+  }
+
+  return <div className="viamucus-rich-content">{blocks}</div>;
+}
+
+function stripArticleMarkup(value: string): string {
+  return value
+    .replace(/<img\b[^>]*alt=["']([^"']*)["'][^>]*>/gi, "$1")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, "\"")
+    .replace(/&#39;/gi, "'")
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/[*_~`>#]/g, "")
+    .replace(/^\s*[-+]\s+/gm, "")
+    .replace(/^\s*\d+\.\s+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 function parseForumHashtags(value: string): string[] {
   const matches = Array.from(value.matchAll(/#([\p{L}\p{N}_]{2,30})/gu));
@@ -211,6 +860,11 @@ export default function ForumShell({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  useEffect(() => {
+    if (!error) return;
+    const timer = window.setTimeout(() => setError(""), 5000);
+    return () => window.clearTimeout(timer);
+  }, [error]);
   const [newTags, setNewTags] = useState("");
   const [editTags, setEditTags] = useState("");
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
@@ -228,16 +882,7 @@ export default function ForumShell({
   useEffect(() => {
     let overlay: HTMLDivElement | null = null;
     let objectUrl: string | null = null;
-    let activeVideo: HTMLVideoElement | null = null;
-
     const closeViewer = () => {
-      if (activeVideo) {
-        activeVideo.pause();
-        activeVideo.removeAttribute("src");
-        activeVideo.load();
-        activeVideo = null;
-      }
-
       if (overlay) {
         overlay.remove();
         overlay = null;
@@ -257,7 +902,6 @@ export default function ForumShell({
 
     const openViewer = async (
       source: string,
-      kind: "image" | "video",
       needsAuth: boolean,
       filename: string
     ) => {
@@ -295,12 +939,12 @@ export default function ForumShell({
 
         const title = document.createElement("span");
         title.className = "viamucus-media-lightbox-title";
-        title.textContent = filename || (kind === "image" ? "Изображение" : "Видео");
+        title.textContent = filename || "Изображение";
 
         const closeButton = document.createElement("button");
         closeButton.type = "button";
         closeButton.className = "viamucus-media-lightbox-close";
-        closeButton.textContent = "вњ•";
+        closeButton.textContent = "×";
         closeButton.setAttribute("aria-label", "Закрыть просмотр");
         closeButton.onclick = closeViewer;
 
@@ -308,26 +952,60 @@ export default function ForumShell({
 
         const content = document.createElement("div");
         content.className = "viamucus-media-lightbox-content";
+        content.style.overflow = "auto";
 
-        if (kind === "image") {
-          const image = document.createElement("img");
-          image.src = mediaSource;
-          image.alt = filename || "Изображение";
-          image.className = "viamucus-media-lightbox-image";
-          content.appendChild(image);
-        } else {
-          const video = document.createElement("video");
-          video.src = mediaSource;
-          video.controls = true;
-          video.autoplay = true;
-          video.playsInline = true;
-          video.className = "viamucus-media-lightbox-video";
-          activeVideo = video;
-          content.appendChild(video);
-          video.play().catch(() => {});
-        }
+        const zoomBar = document.createElement("div");
+        zoomBar.className = "viamucus-preview-zoom";
+        const zoomOut = document.createElement("button");
+        zoomOut.type = "button";
+        zoomOut.textContent = "−";
+        const zoomRange = document.createElement("input");
+        zoomRange.type = "range";
+        zoomRange.min = "25"; zoomRange.max = "150"; zoomRange.step = "5"; zoomRange.value = "100";
+        const zoomValue = document.createElement("strong");
+        zoomValue.textContent = "100%";
+        const zoomIn = document.createElement("button");
+        zoomIn.type = "button"; zoomIn.textContent = "+";
+        const zoomReset = document.createElement("button");
+        zoomReset.type = "button"; zoomReset.textContent = "100%";
+        const image = document.createElement("img");
+        image.src = mediaSource;
+        image.alt = filename || "Изображение";
+        image.className = "viamucus-media-lightbox-image";
+        image.style.maxWidth = "none";
+        image.style.maxHeight = "none";
+        image.style.width = "auto";
+        image.style.height = "auto";
+        image.style.objectFit = "contain";
+        let fitWidth = 0;
+        const fitImage = () => {
+          if (!image.naturalWidth || !image.naturalHeight) return;
+          const availableWidth = Math.max(240, content.clientWidth - 24);
+          const availableHeight = Math.max(240, window.innerHeight * 0.78);
+          const fitScale = Math.min(1, availableWidth / image.naturalWidth, availableHeight / image.naturalHeight);
+          fitWidth = image.naturalWidth * fitScale;
+          setZoom(Number(zoomRange.value));
+        };
+        const setZoom = (value: number) => {
+          const next = Math.max(25, Math.min(150, value));
+          zoomRange.value = String(next);
+          zoomValue.textContent = `${next}%`;
+          if (fitWidth) image.style.width = `${Math.round(fitWidth * next / 100)}px`;
+        };
+        image.addEventListener("load", fitImage, { once: true });
+        if (image.complete) fitImage();
+        content.addEventListener("wheel", (event) => {
+          event.preventDefault();
+          setZoom(Number(zoomRange.value) + (event.deltaY < 0 ? 5 : -5));
+        }, { passive: false });
+        zoomOut.addEventListener("click", () => setZoom(Number(zoomRange.value) - 5));
+        zoomIn.addEventListener("click", () => setZoom(Number(zoomRange.value) + 5));
+        zoomReset.addEventListener("click", () => setZoom(100));
+        zoomRange.addEventListener("input", () => setZoom(Number(zoomRange.value)));
+        zoomBar.append(zoomOut, zoomRange, zoomValue, zoomIn, zoomReset);
+        content.appendChild(image);
 
-        panel.append(header, content);
+        panel.append(header, zoomBar, content);
         backdrop.appendChild(panel);
 
         backdrop.addEventListener("click", (event) => {
@@ -339,7 +1017,7 @@ export default function ForumShell({
         document.addEventListener("keydown", onKeyDown);
       } catch (error) {
         console.error("VIAMUCUS media viewer:", error);
-        alert("Не удалось открыть изображение или видео.");
+        alert("Не удалось открыть изображение.");
         closeViewer();
       }
     };
@@ -349,9 +1027,18 @@ export default function ForumShell({
 
       if (!(target instanceof Element)) return;
 
+      // Native media controls (including their shadow-DOM descendants) must stay local.
+      const eventPath = typeof event.composedPath === "function" ? event.composedPath() : [];
+      if (
+        eventPath.some((node) => node instanceof HTMLVideoElement) ||
+        target.closest("video, .viamucus-media-lightbox, .viamucus-preview-backdrop")
+      ) return;
+
       const image = target.closest("img");
-      const video = target.closest("video");
       const anchor = target.closest("a");
+
+      // Attachment gallery images use the authenticated preview action directly.
+      if (image instanceof HTMLImageElement && image.classList.contains("viamucus-gallery-image")) return;
 
       const excluded = target.closest(
         '.avatar, .user-avatar, .profile-avatar, [class*="avatar"]'
@@ -382,16 +1069,12 @@ export default function ForumShell({
         "Вложение"
       ).trim();
 
-      let kind: "image" | "video" | null = null;
+      let isImage = false;
       let source = "";
 
       if (image instanceof HTMLImageElement && (mediaContainer || image.src)) {
-        kind = "image";
+        isImage = true;
         source = image.currentSrc || image.src || href;
-      } else if (video instanceof HTMLVideoElement) {
-        kind = "video";
-        const sourceElement = video.querySelector("source");
-        source = video.currentSrc || video.src || sourceElement?.src || "";
       } else if (attachmentRoute || mediaContainer) {
         const extension = (
           filename.match(/\.([a-z0-9]{2,5})(?:[?#\s]|$)/i) ||
@@ -400,17 +1083,13 @@ export default function ForumShell({
         )[1]?.toLowerCase();
 
         if (["jpg", "jpeg", "png", "gif", "webp", "bmp"].includes(extension || "")) {
-          kind = "image";
-        }
-
-        if (["mp4", "webm", "mov", "m4v", "ogv"].includes(extension || "")) {
-          kind = "video";
+          isImage = true;
         }
 
         source = href;
       }
 
-      if (!kind || !source) return;
+      if (!isImage || !source) return;
 
       event.preventDefault();
       event.stopPropagation();
@@ -418,13 +1097,13 @@ export default function ForumShell({
       const needsAuth =
         /\/attachments\/\d+\/download(?:[?#]|$)/i.test(source);
 
-      void openViewer(source, kind, needsAuth, filename);
+      void openViewer(source, needsAuth, filename);
     };
 
-    document.addEventListener("click", onMediaClick, true);
+    document.addEventListener("click", onMediaClick);
 
     return () => {
-      document.removeEventListener("click", onMediaClick, true);
+      document.removeEventListener("click", onMediaClick);
       closeViewer();
     };
   }, []);
@@ -436,6 +1115,9 @@ export default function ForumShell({
   const [publicProfileFriendsVisible, setPublicProfileFriendsVisible] = useState(false);
   const [shareNoticePostId, setShareNoticePostId] = useState<number | null>(null);
   const [shareNotice, setShareNotice] = useState("");
+  const shareNoticeTimerRef = useRef<number | null>(null);
+  const notificationsRef = useRef<HTMLDivElement | null>(null);
+  const routedProfileRef = useRef("");
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [notificationsUnread, setNotificationsUnread] = useState(0);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
@@ -445,6 +1127,21 @@ export default function ForumShell({
   const [profileLoading, setProfileLoading] = useState(false);
   const [profileSaving, setProfileSaving] = useState(false);
   const [avatarProcessing, setAvatarProcessing] = useState(false);
+  const [accountDeletion, setAccountDeletion] = useState<AccountDeletionStatus | null>(null);
+  const [deletionDialog, setDeletionDialog] = useState<"request" | "cancel" | null>(null);
+  const [deletionPassword, setDeletionPassword] = useState("");
+  const [deletionConfirmation, setDeletionConfirmation] = useState("");
+  const [deletionBusy, setDeletionBusy] = useState(false);
+  const [deletionNotice, setDeletionNotice] = useState("");
+  const [accountEmailBusy, setAccountEmailBusy] = useState(false);
+  const [accountEmailPassword, setAccountEmailPassword] = useState("");
+  const [accountEmailNew, setAccountEmailNew] = useState("");
+  const [accountPasswordBusy, setAccountPasswordBusy] = useState(false);
+  const [accountPasswordCurrent, setAccountPasswordCurrent] = useState("");
+  const [accountPasswordNew, setAccountPasswordNew] = useState("");
+  const [accountPasswordConfirm, setAccountPasswordConfirm] = useState("");
+  const [accountSecurityNotice, setAccountSecurityNotice] = useState("");
+  const [accountSecurityError, setAccountSecurityError] = useState("");
   const [privacySettings, setPrivacySettings] = useState<PrivacySettings | null>(null);
   const [privacyLoading, setPrivacyLoading] = useState(false);
   const [privacySaving, setPrivacySaving] = useState(false);
@@ -461,7 +1158,7 @@ export default function ForumShell({
   async function loadNotifications() {
     setNotificationsLoading(true);
     try {
-      const result = await api.getNotifications();
+      const result = await api.getNotifications(100);
       setNotifications(result.items || []);
       setNotificationsUnread(result.unread || 0);
     } catch {
@@ -494,28 +1191,37 @@ export default function ForumShell({
   }
 
   async function openNotification(item: Notification) {
-    if (!item.is_read) {
-      await markNotificationRead(item.id);
-    }
+    if (!item.is_read) await markNotificationRead(item.id);
     setNotificationsOpen(false);
-    if (!item.topic_id) return;
 
-    const url = new URL(window.location.href);
-    url.searchParams.set("topic", String(item.topic_id));
-    url.hash = item.post_id ? `post-${item.post_id}` : "";
-    window.history.pushState(
-      { viamucusTopicRoute: true },
-      "",
-      url.pathname + url.search + url.hash
-    );
-    await openTopic(item.topic_id, false);
-    if (item.post_id) {
-      window.setTimeout(() => {
-        document.getElementById(`post-${item.post_id}`)?.scrollIntoView({
-          behavior: "smooth", block: "center"
-        });
-      }, 120);
+    if (item.topic_id) {
+      await openTopic(item.topic_id, true, item.post_id ?? null);
+      if (item.post_id) {
+        window.setTimeout(() => {
+          document.getElementById(`post-${item.post_id}`)?.scrollIntoView({
+            behavior: "smooth", block: "center"
+          });
+        }, 220);
+      }
+      return;
     }
+
+    const content = `${item.title} ${item.body || ""}`.toLocaleLowerCase();
+    const notificationUsername = (item as Notification & { username?: string }).username;
+    if (notificationUsername) {
+      const url = new URL(window.location.href);
+      if (usesHashBasedRoutes()) url.hash = `/users?username=${encodeURIComponent(notificationUsername)}`;
+      else { url.pathname = "/users"; url.search = `?username=${encodeURIComponent(notificationUsername)}`; url.hash = ""; }
+      window.history.pushState({ viamucusNotificationProfile: true }, "", url.pathname + url.search + url.hash);
+      window.dispatchEvent(new PopStateEvent("popstate", { state: window.history.state }));
+      return;
+    }
+    if (/(сообщени|диалог|переписк|чат|запрос в друзья|запрос на связь)/i.test(content)) onNavigate("chats" as Page);
+    else if (/(стать|публикац|фотоистор)/i.test(content)) onNavigate("articles");
+    else if (/(новост|анонс|обновлени)/i.test(content)) onNavigate("news");
+    else if (/(форум|обсужден|упомин|коммент|тема)/i.test(content)) onNavigate("forum");
+    else if (/(профил|аккаунт)/i.test(content)) onNavigate("profile");
+    else setError("Для этого уведомления пока нет прямой ссылки на событие.");
   }
 
   useEffect(() => {
@@ -523,6 +1229,27 @@ export default function ForumShell({
     const interval = window.setInterval(() => void loadNotifications(), 30000);
     return () => window.clearInterval(interval);
   }, []);
+
+  useEffect(() => {
+    if (!notificationsOpen) return;
+    const autoCloseTimer = window.setTimeout(() => setNotificationsOpen(false), 5000);
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Node && !notificationsRef.current?.contains(target)) {
+        setNotificationsOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setNotificationsOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.clearTimeout(autoCloseTimer);
+      document.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [notificationsOpen]);
 
   async function openPublicProfile(username: string) {
     setPublicProfile(null);
@@ -558,14 +1285,61 @@ export default function ForumShell({
     setPublicProfileError("");
     setPublicProfileFriends([]);
     setPublicProfileFriendsVisible(false);
+    routedProfileRef.current = "";
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("username")) {
+      url.searchParams.delete("username");
+      window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+    } else if (url.hash.includes("?username=")) {
+      const base = url.hash.slice(0, url.hash.indexOf("?"));
+      url.hash = base;
+      window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+    }
   }
+
+  useEffect(() => {
+    const syncProfileFromAddress = () => {
+      if (page !== "users") return;
+      const url = new URL(window.location.href);
+      const hashQuery = url.hash.includes("?") ? url.hash.slice(url.hash.indexOf("?") + 1) : "";
+      const usernameFromUrl = url.searchParams.get("username") || new URLSearchParams(hashQuery).get("username") || "";
+      const normalized = usernameFromUrl.trim();
+      if (normalized && routedProfileRef.current !== normalized) {
+        routedProfileRef.current = normalized;
+        void openPublicProfile(normalized);
+      }
+      if (!normalized) routedProfileRef.current = "";
+    };
+    syncProfileFromAddress();
+    window.addEventListener("popstate", syncProfileFromAddress);
+    window.addEventListener("hashchange", syncProfileFromAddress);
+    return () => {
+      window.removeEventListener("popstate", syncProfileFromAddress);
+      window.removeEventListener("hashchange", syncProfileFromAddress);
+    };
+  }, [page]);
+
+  function showShareNotice(postId: number, text: string) {
+    if (shareNoticeTimerRef.current !== null) window.clearTimeout(shareNoticeTimerRef.current);
+    setShareNoticePostId(postId);
+    setShareNotice(text);
+    shareNoticeTimerRef.current = window.setTimeout(() => {
+      setShareNoticePostId(null);
+      setShareNotice("");
+      shareNoticeTimerRef.current = null;
+    }, 5000);
+  }
+
+  useEffect(() => () => {
+    if (shareNoticeTimerRef.current !== null) window.clearTimeout(shareNoticeTimerRef.current);
+  }, []);
 
   async function sharePost(postId: number) {
     if (!selectedTopic) return;
-    const url = new URL(window.location.href);
-    url.searchParams.set("topic", String(selectedTopic.id));
-    url.hash = `post-${postId}`;
-    const shareUrl = url.toString();
+    const shareUrl = new URL(
+      topicRouteLocation(selectedTopic, page, postId),
+      window.location.href,
+    ).toString();
     try {
       if (typeof navigator.share === "function") {
         await navigator.share({
@@ -573,10 +1347,10 @@ export default function ForumShell({
           text: `Комментарий в обсуждении «${selectedTopic.title}» на VIAMUCUS`,
           url: shareUrl,
         });
-        setShareNotice("Ссылка отправлена через меню обмена.");
+        showShareNotice(postId, "Ссылка отправлена через меню обмена.");
       } else if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(shareUrl);
-        setShareNotice("Ссылка на комментарий скопирована.");
+        showShareNotice(postId, "Ссылка на комментарий скопирована.");
       } else {
         const field = document.createElement("textarea");
         field.value = shareUrl;
@@ -587,9 +1361,8 @@ export default function ForumShell({
         const copied = document.execCommand("copy");
         field.remove();
         if (!copied) throw new Error("Не удалось скопировать ссылку");
-        setShareNotice("Ссылка на комментарий скопирована.");
+        showShareNotice(postId, "Ссылка на комментарий скопирована.");
       }
-      setShareNoticePostId(postId);
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
       setError(err instanceof Error ? err.message : "Не удалось поделиться ссылкой");
@@ -666,6 +1439,45 @@ export default function ForumShell({
     }
   }
 
+  function startCreateTopic() {
+    const routeSection = page === "home" ? "forum" : page;
+    if (routeSection !== "forum" && routeSection !== "news" && routeSection !== "articles") return;
+
+    const url = new URL(window.location.href);
+    url.searchParams.delete("topic");
+    url.searchParams.delete("post");
+    if (usesHashBasedRoutes()) {
+      url.hash = `/${routeSection}/new`;
+    } else {
+      url.pathname = `/${routeSection}/new`;
+      url.hash = "";
+    }
+    window.history.pushState({ viamucusCreateRoute: true }, "", url.pathname + url.search + url.hash);
+    setSelectedTopic(null);
+    setPosts([]);
+    setEditingTopic(false);
+    setNewTitle("");
+    setNewText("");
+    setNewTags("");
+    setNewFiles([]);
+    setCreating(true);
+    window.dispatchEvent(new Event("popstate"));
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function closeCreateTopic() {
+    const routeSection = page === "home" ? "forum" : page;
+    const url = new URL(window.location.href);
+    url.searchParams.delete("topic");
+    url.searchParams.delete("post");
+    const basePath = routeSection === "news" || routeSection === "articles" ? `/${routeSection}` : "/forum";
+    if (usesHashBasedRoutes()) url.hash = basePath;
+    else { url.pathname = basePath; url.hash = ""; }
+    window.history.replaceState({ viamucusSection: routeSection }, "", url.pathname + url.search + url.hash);
+    setCreating(false);
+    window.dispatchEvent(new Event("popstate"));
+  }
+
   function clearTopicView() {
     setSelectedTopic(null);
     setPosts([]);
@@ -685,18 +1497,17 @@ export default function ForumShell({
 
     const url = new URL(window.location.href);
     url.searchParams.delete("topic");
+    url.searchParams.delete("post");
+    const base = page === "home" ? "/" : `/${page}`;
+    if (usesHashBasedRoutes()) url.hash = base;
+    else { url.pathname = base; url.hash = ""; }
 
-    window.history.replaceState(
-      null,
-      "",
-      url.pathname + url.search + url.hash
-    );
-
+    window.history.replaceState(null, "", url.pathname + url.search + url.hash);
     clearTopicView();
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
-  async function openTopic(topicId: number, updateUrl = true) {
+  async function openTopic(topicId: number, updateUrl = true, postId: number | null = null) {
     setLoading(true);
     setError("");
     setCreating(false);
@@ -707,15 +1518,16 @@ export default function ForumShell({
       // Сначала открываем саму тему.
       const topic = await api.getForumTopic(topicId);
 
+      const currentRoute = topicRouteFromAddress();
+      const currentUrl = new URL(window.location.href);
+      const hashQuery = currentUrl.hash.includes("?") ? currentUrl.hash.slice(currentUrl.hash.indexOf("?") + 1) : "";
+      const hasLegacyTopic = currentUrl.searchParams.has("topic") || new URLSearchParams(hashQuery).has("topic");
+      const targetSection: Page = topic.category_slug === "gaming-news" ? "news" : topic.category_slug === "guides" ? "articles" : "forum";
+      if (targetSection !== page) onNavigate(targetSection);
       if (updateUrl) {
-        const currentUrl = new URL(window.location.href);
-        currentUrl.searchParams.set("topic", topicTitleToSlug(topic.title));
-
-        window.history.pushState(
-          { viamucusTopicRoute: true },
-          "",
-          currentUrl.pathname + currentUrl.search + currentUrl.hash
-        );
+        writeTopicRoute(topic, targetSection, postId, false);
+      } else if ((currentRoute && currentRoute.id === topic.id) || hasLegacyTopic) {
+        writeTopicRoute(topic, targetSection, postId ?? topicPostIdFromAddress(), true);
       }
 
       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -769,14 +1581,37 @@ export default function ForumShell({
     }
   }
 
-  // VIAMUCUS_TOPIC_URL_NAVIGATION
+  // VIAMUCUS_TOPIC_URL_NAVIGATION_V7
   useEffect(() => {
+    const scrollToLinkedPost = (postId: number | null) => {
+      if (!postId) return;
+      window.setTimeout(() => {
+        document.getElementById(`post-${postId}`)?.scrollIntoView({
+          behavior: "smooth", block: "center",
+        });
+      }, 180);
+    };
+
     const syncTopicFromUrl = () => {
       const url = new URL(window.location.href);
-      const topicKey = url.searchParams.get("topic") || "";
+      const route = topicRouteFromAddress();
+      const createRoute = createRouteFromAddress();
+      const hashQuery = url.hash.includes("?") ? url.hash.slice(url.hash.indexOf("?") + 1) : "";
+      const topicKey = url.searchParams.get("topic") || new URLSearchParams(hashQuery).get("topic") || "";
+      const linkedPostId = topicPostIdFromAddress();
 
-      if (/^\d+$/.test(topicKey)) {
-        void openTopic(Number(topicKey), false);
+      if (createRoute) {
+        if (createRoute.section !== page) return;
+        setSelectedTopic(null);
+        setPosts([]);
+        setCreating(true);
+        return;
+      }
+
+      if (route) {
+        void openTopic(route.id, false).then(() => scrollToLinkedPost(linkedPostId));
+      } else if (/^\d+$/.test(topicKey)) {
+        void openTopic(Number(topicKey), false).then(() => scrollToLinkedPost(linkedPostId));
       } else if (topicKey) {
         void openTopicBySlug(topicKey);
       } else {
@@ -786,22 +1621,22 @@ export default function ForumShell({
     };
 
     window.addEventListener("popstate", syncTopicFromUrl);
-
-    const initialUrl = new URL(window.location.href);
-    const initialTopic = initialUrl.searchParams.get("topic") || "";
-
-    if (/^\d+$/.test(initialTopic)) {
-      void openTopic(Number(initialTopic), false);
-    } else if (initialTopic) {
-      void openTopicBySlug(initialTopic);
-    }
+    window.addEventListener("hashchange", syncTopicFromUrl);
+    syncTopicFromUrl();
 
     return () => {
       window.removeEventListener("popstate", syncTopicFromUrl);
+      window.removeEventListener("hashchange", syncTopicFromUrl);
     };
   }, []);
 
   useEffect(() => {
+    const route = topicRouteFromAddress();
+    const createRoute = createRouteFromAddress();
+    const currentUrl = new URL(window.location.href);
+    const hashQuery = currentUrl.hash.includes("?") ? currentUrl.hash.slice(currentUrl.hash.indexOf("?") + 1) : "";
+    const hasLegacyTopic = currentUrl.searchParams.has("topic") || new URLSearchParams(hashQuery).has("topic");
+    if ((route && route.section === page) || (createRoute && createRoute.section === page) || hasLegacyTopic) return;
     clearTopicView();
     window.scrollTo({ top: 0, behavior: "smooth" });
   }, [page]);
@@ -890,6 +1725,16 @@ export default function ForumShell({
     };
   }, [page]);
 
+  useEffect(() => {
+    if (page !== "profile") return;
+    let active = true;
+    api.getAccountDeletionStatus()
+      .then((result) => { if (active) setAccountDeletion(result); })
+      .catch((err) => {
+        if (active) setError(err instanceof Error ? err.message : "Не удалось проверить статус удаления профиля");
+      });
+    return () => { active = false; };
+  }, [page]);
 
   // VIAMUCUS_LOAD_ALL_USERS_EFFECT
   useEffect(() => {
@@ -916,11 +1761,6 @@ export default function ForumShell({
     };
   }, [page]);
 
-  const selectedCategoryName = useMemo(
-    () => categories.find((item) => item.id === selectedCategory)?.name ?? "Все категории",
-    [categories, selectedCategory],
-  );
-
   const heading: Record<Page, string> = {
     home: "Главная",
     forum: "Форум",
@@ -935,7 +1775,7 @@ export default function ForumShell({
 
   const pageHeroCopy: Record<Page, { kicker: string; description: string }> = {
     home: {
-      kicker: "GAMING COMMUNITY PLATFORM",
+      kicker: "GAMING PLATFORM",
       description: "\u041e\u0431\u0441\u0443\u0436\u0434\u0430\u0439\u0442\u0435 \u0438\u0433\u0440\u044b, \u0434\u0435\u043b\u0438\u0442\u0435\u0441\u044c \u043e\u043f\u044b\u0442\u043e\u043c, \u043d\u0430\u0445\u043e\u0434\u0438\u0442\u0435 \u0435\u0434\u0438\u043d\u043e\u043c\u044b\u0448\u043b\u0435\u043d\u043d\u0438\u043a\u043e\u0432 \u0438 \u0441\u043e\u0437\u0434\u0430\u0432\u0430\u0439\u0442\u0435 \u0441\u043e\u0431\u0441\u0442\u0432\u0435\u043d\u043d\u044b\u0435 \u0442\u0435\u043c\u044b.",
     },
     forum: {
@@ -947,8 +1787,8 @@ export default function ForumShell({
       description: "\u0421\u043b\u0435\u0434\u0438\u0442\u0435 \u0437\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f\u043c\u0438 \u0438\u0433\u0440, \u0430\u043d\u043e\u043d\u0441\u0430\u043c\u0438, \u0441\u043e\u0431\u044b\u0442\u0438\u044f\u043c\u0438, \u0440\u0435\u043b\u0438\u0437\u0430\u043c\u0438 \u0438 \u0432\u0430\u0436\u043d\u044b\u043c\u0438 \u043d\u043e\u0432\u043e\u0441\u0442\u044f\u043c\u0438 \u0438\u043d\u0434\u0443\u0441\u0442\u0440\u0438\u0438.",
     },
     articles: {
-      kicker: "GUIDES AND REVIEWS",
-      description: "\u0418\u0437\u0443\u0447\u0430\u0439\u0442\u0435 \u0440\u0443\u043a\u043e\u0432\u043e\u0434\u0441\u0442\u0432\u0430, \u0441\u043e\u0432\u0435\u0442\u044b, \u0440\u0430\u0437\u0431\u043e\u0440\u044b \u043c\u0435\u0445\u0430\u043d\u0438\u043a, \u0438\u0433\u0440\u043e\u0432\u044b\u0435 \u0441\u0442\u0440\u0430\u0442\u0435\u0433\u0438\u0438 \u0438 \u043f\u043e\u043b\u0435\u0437\u043d\u044b\u0435 \u043c\u0430\u0442\u0435\u0440\u0438\u0430\u043b\u044b.",
+      kicker: "PHOTO ESSAYS AND DEEP DIVES",
+      description: "Создавайте подробные материалы с фотографиями, подписями, структурированным разбором изображений, ссылками и форматированным текстом.",
     },
     users: {
       kicker: "VIAMUCUS MEMBERS",
@@ -997,7 +1837,8 @@ export default function ForumShell({
 
     const categoryId = requiredCategory?.id ?? newCategory;
 
-    if (!newTitle.trim() || !newText.trim() || categoryId === "") return;
+    if (!newTitle.trim() || !richTextPlainLength(newText) || categoryId === "") return;
+    if (richTextPlainLength(newText) < 10) { setError("Текст публикации должен содержать не менее 10 символов."); return; }
 
     setSaving(true);
     setError("");
@@ -1005,8 +1846,11 @@ export default function ForumShell({
       const topic = await api.createForumTopic({
         category_id: Number(categoryId),
         title: newTitle.trim(),
-        content: newText.trim(),
+        content: normalizeRichText(newText).trim(),
       });
+      if (!topic || typeof topic.id !== "number") {
+        throw new Error("?????? ?? ?????? ID ????????? ????.");
+      }
       await setForumTopicTags(topic.id, parseForumHashtags(newTags), false);
       setNewTags("");
       for (const file of newFiles) {
@@ -1056,25 +1900,25 @@ export default function ForumShell({
   async function saveTopic(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!selectedTopic) return;
+    if (richTextPlainLength(editContent) < 10) {
+      setError("Текст публикации должен содержать не менее 10 символов.");
+      return;
+    }
 
     setSaving(true);
     setError("");
     try {
       const updated = await api.updateForumTopic(selectedTopic.id, {
         title: editTitle.trim(),
-        content: editContent.trim(),
+        content: normalizeRichText(editContent).trim(),
       });
       setSelectedTopic(updated);
       setEditingTopic(false);
 
+      const currentRoute = topicRouteFromAddress();
       const currentUrl = new URL(window.location.href);
-      if (currentUrl.searchParams.has("topic")) {
-        currentUrl.searchParams.set("topic", topicTitleToSlug(updated.title));
-        window.history.replaceState(
-          window.history.state,
-          "",
-          currentUrl.pathname + currentUrl.search + currentUrl.hash
-        );
+      if ((currentRoute && currentRoute.id === updated.id) || currentUrl.searchParams.has("topic")) {
+        writeTopicRoute(updated, page, topicPostIdFromAddress(), true);
       }
 
       await loadTopics();
@@ -1109,7 +1953,7 @@ export default function ForumShell({
     setSaving(true);
     setError("");
     try {
-      const createdPost = await api.createForumPost(selectedTopic.id, replyText.trim(), replyTargetPostId);
+      const createdPost = await api.createForumPost(selectedTopic.id, replyText.trim(), replyTargetPostId !== null && replyTargetPostId > 0 ? replyTargetPostId : null);
       for (const file of replyFiles) {
         await api.uploadForumAttachment("post", createdPost.id, file);
       }
@@ -1336,6 +2180,100 @@ export default function ForumShell({
     }
   }
 
+  async function submitAccountDeletion() {
+    if (!deletionPassword || deletionConfirmation.trim().toUpperCase() !== "УДАЛИТЬ") return;
+    setDeletionBusy(true);
+    setError("");
+    setDeletionNotice("");
+    try {
+      const result = await api.requestAccountDeletion(deletionPassword, deletionConfirmation.trim());
+      const status = await api.getAccountDeletionStatus();
+      setAccountDeletion(status);
+      setDeletionDialog(null);
+      setDeletionPassword("");
+      setDeletionConfirmation("");
+      setDeletionNotice(
+        "Запрос принят. Удаление профиля запланировано на " +
+        (result.scheduled_for || status.scheduled_for || "") +
+        ". До этой даты его можно отменить после подтверждения пароля."
+      );
+      await loadNotifications();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Не удалось запланировать удаление профиля");
+    } finally {
+      setDeletionBusy(false);
+    }
+  }
+
+  async function restoreAccount() {
+    if (!deletionPassword) return;
+    setDeletionBusy(true);
+    setError("");
+    setDeletionNotice("");
+    try {
+      await api.cancelAccountDeletion(deletionPassword);
+      const status = await api.getAccountDeletionStatus();
+      setAccountDeletion(status);
+      setDeletionDialog(null);
+      setDeletionPassword("");
+      setDeletionConfirmation("");
+      setDeletionNotice("Запрос на удаление отменён. Профиль восстановлен.");
+      await loadNotifications();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Не удалось отменить удаление профиля");
+    } finally {
+      setDeletionBusy(false);
+    }
+  }
+
+  async function changeAccountEmail(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!accountEmailPassword || !accountEmailNew.trim()) return;
+
+    setAccountEmailBusy(true);
+    setAccountSecurityError("");
+    setAccountSecurityNotice("");
+    setError("");
+    try {
+      const result = await api.changeAccountEmail(accountEmailPassword, accountEmailNew.trim());
+      setProfile((current) => current ? { ...current, email: result.email } : current);
+      setAccountEmailPassword("");
+      setAccountEmailNew("");
+      setAccountSecurityNotice("Адрес электронной почты обновлён. Проверочное письмо не отправляется.");
+    } catch (err) {
+      setAccountSecurityError(err instanceof Error ? err.message : "Не удалось изменить адрес электронной почты.");
+    } finally {
+      setAccountEmailBusy(false);
+    }
+  }
+
+  async function changeAccountPassword(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!accountPasswordCurrent || !accountPasswordNew) return;
+
+    if (accountPasswordNew !== accountPasswordConfirm) {
+      setAccountSecurityError("Новый пароль и его подтверждение не совпадают.");
+      setAccountSecurityNotice("");
+      return;
+    }
+
+    setAccountPasswordBusy(true);
+    setAccountSecurityError("");
+    setAccountSecurityNotice("");
+    setError("");
+    try {
+      await api.changeAccountPassword(accountPasswordCurrent, accountPasswordNew);
+      setAccountPasswordCurrent("");
+      setAccountPasswordNew("");
+      setAccountPasswordConfirm("");
+      setAccountSecurityNotice("Пароль изменён. При следующем входе используйте новый пароль.");
+    } catch (err) {
+      setAccountSecurityError(err instanceof Error ? err.message : "Не удалось изменить пароль.");
+    } finally {
+      setAccountPasswordBusy(false);
+    }
+  }
+
   async function saveProfile(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!profile) return;
@@ -1377,7 +2315,22 @@ export default function ForumShell({
           <button
             type="button"
             className="forum-breadcrumb-link"
-            onClick={goBackToTopics}
+            onClick={() => {
+              if (page !== "forum") {
+                clearTopicView();
+                onNavigate("forum");
+              } else {
+                const url = new URL(window.location.href);
+                url.searchParams.delete("topic");
+                url.searchParams.delete("post");
+                if (usesHashBasedRoutes()) url.hash = "/forum";
+                else { url.pathname = "/forum"; url.hash = ""; }
+                window.history.replaceState({ viamucusSection: "forum" }, "", url.pathname + url.search + url.hash);
+                clearTopicView();
+                window.dispatchEvent(new Event("popstate"));
+                window.scrollTo({ top: 0, behavior: "smooth" });
+              }
+            }}
             title={"\u0420\u0430\u0437\u0434\u0435\u043b: " + heading[page]}
           >
             {heading[page]}
@@ -1397,7 +2350,7 @@ export default function ForumShell({
             </>
           )}
         </nav>
-        <div className="forum-notifications">
+        <div className="forum-notifications" ref={notificationsRef}>
           <button
             type="button"
             className="forum-notifications-toggle"
@@ -1490,17 +2443,24 @@ export default function ForumShell({
 </div>
 
             <div className="forum-kicker">
-              {selectedTopic.category} · {selectedTopic.is_locked ? "Тема закрыта" : "Обсуждение"}
+              {selectedTopic.is_locked ? "Тема закрыта" : "Обсуждение"}
             </div>
 
             {editingTopic ? (
               <form className="forum-edit-form" onSubmit={saveTopic}>
-                <label>Заголовок
+                <label>{page === "articles" ? "Название статьи" : "Заголовок"}
                   <input value={editTitle} onChange={(e) => setEditTitle(e.target.value)} minLength={5} maxLength={140} required />
                 </label>
-                <label>Текст публикации
-                  <textarea value={editContent} onChange={(e) => setEditContent(e.target.value)} minLength={10} maxLength={20000} rows={8} required />
-                </label>
+                <label>Текст публикации</label>
+                <RichTextEditor
+                  value={editContent}
+                  onChange={setEditContent}
+                  articleMode={page === "articles"}
+                  placeholder="Отредактируйте текст публикации..."
+                />
+                {page === "articles" && (
+                  <small className="article-editor-hint">Используйте форматирование и добавляйте подписи, факты и выводы к каждому фото. Предпросмотр появится после сохранения.</small>
+                )}
                 <div className="create-actions">
                   <button type="button" className="forum-secondary" onClick={() => setEditingTopic(false)}>Отмена</button>
                   <button type="submit" className="forum-primary" disabled={saving}>Сохранить</button>
@@ -1519,11 +2479,11 @@ export default function ForumShell({
                     )}
                   </div>
                 </div>
-                <button type="button" className="forum-back-to-topics" onClick={goBackToTopics}>← К списку тем</button><article className="topic-post">
-                  <TopicAttachmentPreview topicId={selectedTopic.id} />
-                        {selectedTopic.content.split("\n").map((line, index) => (
-                    <p key={index}>{line || "\u00a0"}</p>
-                  ))}
+                <button type="button" className="forum-back-to-topics" onClick={goBackToTopics}>← К списку тем</button><article className={page === "articles" ? "topic-post article-detail-post" : "topic-post"}>
+                  <div className={page === "articles" ? "article-detail-media" : undefined}>
+                    <TopicAttachmentPreview topicId={selectedTopic.id} showVideoPreview />
+                  </div>
+                  {renderRichText(selectedTopic.content)}
                 
                 <HashtagChips tags={selectedTopic.tags || []} onSelect={selectForumTag} />
                 {canManageTopic && (
@@ -1663,8 +2623,9 @@ export default function ForumShell({
                             className="forum-share-button"
                             onClick={() => void sharePost(post.id)}
                             title="Поделиться прямой ссылкой на комментарий"
+                            aria-label="Поделиться ссылкой на комментарий"
                           >
-                            ↗ Поделиться
+                            <span aria-hidden="true">↗</span>
                           </button>
                           {!selectedTopic.is_locked && (
                             <button
@@ -1747,59 +2708,53 @@ export default function ForumShell({
               })()}              {!posts.length && <div className="forum-empty">Пока нет ответов. Начните обсуждение.</div>}
             </div>
 
-            {!selectedTopic.is_locked && replyTargetPostId === null ? (
+            {selectedTopic.is_locked ? (
+              <div className="forum-empty">Эта тема закрыта для новых ответов.</div>
+            ) : replyTargetPostId === null ? (
+              <button type="button" className="forum-primary forum-add-comment-button"
+                onClick={() => { setReplyTargetPostId(-1); setReplyText(""); setReplyFiles([]); }}>
+                Написать комментарий
+              </button>
+            ) : replyTargetPostId === -1 ? (
               <form className="forum-reply-form" onSubmit={createPost}>
-                <h3>Ваш ответ</h3>
-                <textarea value={replyText} onChange={(e) => setReplyText(e.target.value)} placeholder="Напишите сообщение..." rows={5} maxLength={10000} required />
+                <h3>Новый комментарий</h3>
+                <textarea value={replyText} onChange={(e) => setReplyText(e.target.value)} placeholder="Напишите комментарий..." rows={5} maxLength={10000} required />
                 <label className="forum-file-picker">
                   Прикрепить файлы (до 5, максимум 15 МБ каждый)
-                  <input
-                    type="file"
-                    multiple
-                    accept=".jpg,.jpeg,.png,.gif,.webp,.pdf,.txt,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.mp3,.wav,.ogg,.mp4,.webm,.mov"
-                    onChange={(e) => setReplyFiles(Array.from(e.target.files ?? []).slice(0, 5))}
-                  />
+                  <input type="file" multiple accept=".jpg,.jpeg,.png,.gif,.webp,.pdf,.txt,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.mp3,.wav,.ogg,.mp4,.webm,.mov"
+                    onChange={(e) => setReplyFiles(Array.from(e.target.files ?? []).slice(0, 5))} />
                   {replyFiles.length > 0 && <small>Выбрано файлов: {replyFiles.length}</small>}
                 </label>
-                <button className="forum-primary" type="submit" disabled={saving || !replyText.trim()}>
-                  {saving ? "Отправка..." : "Отправить ответ"}
-                </button>
+                <div className="create-actions">
+                  <button type="button" className="forum-secondary" onClick={() => { setReplyTargetPostId(null); setReplyText(""); setReplyFiles([]); }}>Отмена</button>
+                  <button className="forum-primary" type="submit" disabled={saving || !replyText.trim()}>{saving ? "Отправка..." : "Опубликовать комментарий"}</button>
+                </div>
               </form>
-            ) : (
-              <div className="forum-empty">Эта тема закрыта для новых ответов.</div>
-            )}
+            ) : null}
           </section>
         ) : creating ? (
           <section className="create-topic">
-            <button className="forum-back" onClick={() => setCreating(false)}>← Назад к темам</button>
-            <div className="forum-kicker">СООБЩЕСТВО VIAMUCUS</div>
-            <h1>Создать тему</h1>
-            <p className="forum-subtitle">Поделитесь идеей, задайте вопрос или начните обсуждение.</p>
+            <button className="forum-back" onClick={closeCreateTopic}>← Назад к темам</button>
+            <div className="forum-kicker">{page === "articles" ? "VIAMUCUS EDITORIAL" : page === "news" ? "VIAMUCUS NEWSROOM" : "FORUM DISCUSSION"}</div>
+            <h1>{page === "articles" ? "Новая статья" : "Создать тему"}</h1>
+            <p className="forum-subtitle">{page === "articles" ? "Подготовьте материал с фотографиями, структурированным текстом и подробным разбором." : "Поделитесь идеей, задайте вопрос или начните обсуждение."}</p>
             <form onSubmit={createTopic}>
               <label>Заголовок темы
                 <input value={newTitle} onChange={(e) => setNewTitle(e.target.value)} placeholder="Введите заголовок..." minLength={5} maxLength={140} required />
               </label>
-              <label>Категория
-                <select
-                  value={
-                    page === "news"
-                      ? (categories.find((item) => item.slug === "gaming-news")?.id ?? newCategory)
-                      : page === "articles"
-                        ? (categories.find((item) => item.slug === "guides")?.id ?? newCategory)
-                        : newCategory
-                  }
-                  onChange={(e) => setNewCategory(Number(e.target.value))}
-                  disabled={page === "news" || page === "articles"}
-                  required
-                >
-                  {categories.map((item) => (
-                    <option key={item.id} value={item.id}>{item.name}</option>
-                  ))}
-                </select>
-              </label>
-              <label>Текст публикации
-                <textarea value={newText} onChange={(e) => setNewText(e.target.value)} placeholder="О чём хотите рассказать?" rows={8} minLength={10} maxLength={20000} required />
-              </label>
+              <label>{page === "articles" ? "Текст статьи" : "Текст публикации"}</label>
+              <RichTextEditor
+                value={newText}
+                onChange={setNewText}
+                articleMode={page === "articles"}
+                placeholder={page === "articles" ? "Начните с краткого введения, затем добавьте разделы и разбор фотографий..." : "О чём хотите рассказать?"}
+              />
+              {page === "articles" && (
+                <div className="article-editor-hint">
+                  <strong>Как оформить фотоматериал</strong>
+                  <span>Добавьте фотографии ниже. К каждой фотографии заполните блок «Разбор фото»: объект, детали, композиция, свет, контекст и вывод. Описание вводится автором — автоматический анализ изображения не выполняется.</span>
+                </div>
+              )}
               <label className="forum-hashtag-input-label">Хештеги
                 <input
                   value={newTags}
@@ -1813,16 +2768,26 @@ export default function ForumShell({
                 </datalist>
               </label>
 
-              <label className="forum-file-picker">
-                Прикрепить файлы (до 5, максимум 15 МБ каждый)
+              <label className="forum-file-picker article-photo-picker">
+                {page === "articles" ? "Фото и видео к статье (до 5 файлов, максимум 15 МБ каждый)" : "Прикрепить файлы (до 5, максимум 15 МБ каждый)"}
                 <input
                   type="file"
                   multiple
-                  accept=".jpg,.jpeg,.png,.gif,.webp,.pdf,.txt,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.mp3,.wav,.ogg,.mp4,.webm,.mov"
-                  onChange={(e) => setNewFiles(Array.from(e.target.files ?? []).slice(0, 5))}
+                  accept={page === "articles" ? "image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime" : ".jpg,.jpeg,.png,.gif,.webp,.pdf,.txt,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.mp3,.wav,.ogg,.mp4,.webm,.mov"}
+                  onChange={(e) => {
+                    const chosen = Array.from(e.target.files ?? []);
+                    e.currentTarget.value = "";
+                    setNewFiles((page === "articles" ? chosen.filter((file) => file.type.startsWith("image/") || file.type.startsWith("video/")) : chosen).slice(0, 5));
+                  }}
                 />
-                {newFiles.length > 0 && <small>Выбрано файлов: {newFiles.length}</small>}
+                {newFiles.length > 0 && <small>Выбрано {newFiles.length} {page === "articles" ? "медиафайлов" : "файлов"}. Перед публикацией можно проверить фото и видео.</small>}
               </label>
+              {page === "articles" && (
+                <SelectedImagePreviews
+                  files={newFiles}
+                  onRemove={(index) => setNewFiles((current) => current.filter((_file, currentIndex) => currentIndex !== index))}
+                />
+              )}
               <div className="create-actions">
                 <span>Публикация будет сохранена в базе VIAMUCUS.</span>
                 <button type="submit" className="forum-primary" disabled={saving || !categories.length}>
@@ -1920,33 +2885,30 @@ export default function ForumShell({
                 <h1>{page === "home" ? <>Место, где <span>игры</span><br />объединяют людей.</> : heading[page]}</h1>
                 <p>{pageHeroCopy[page].description}</p>
                 <div className="forum-hero-actions">
-                  <button className="forum-primary" onClick={() => setCreating(true)}>＋ Создать тему</button>
-                  <button className="forum-secondary" onClick={() => document.getElementById("forum-topics")?.scrollIntoView({ behavior: "smooth" })}>Смотреть обсуждения</button>
+                  <button className="forum-primary" onClick={startCreateTopic}>{page === "articles" ? "＋ Создать статью" : "＋ Создать тему"}</button>
+                  <button className="forum-secondary" onClick={() => document.getElementById(page === "news" || page === "articles" ? "publication-list" : "forum-topics")?.scrollIntoView({ behavior: "smooth" })}>
+                    {page === "forum" ? "Смотреть темы форума" : page === "news" ? "Смотреть новости" : page === "articles" ? "Смотреть статьи" : "Смотреть обсуждения"}
+                  </button>
                 </div>
               </div>
               <div className="forum-hero-art">
                 <div className="orbit orbit-one" />
                 <div className="orbit orbit-two" />
-                <div className="hero-core">C<span>.</span></div>
+                <div className="hero-core">V<span>.</span></div>
                 <div className="hero-floating hero-floating-one">GAMES</div>
-                <div className="hero-floating hero-floating-two">COMMUNITY</div>
+                <div className="hero-floating hero-floating-two">DISCOVER</div>
               </div>
             </section>
 
-            <section className="forum-stats">
-              <div><strong>{totalTopics.toLocaleString("ru-RU")}</strong><span>Обсуждений</span></div>
-              <div><strong>{categories.length}</strong><span>Категорий</span></div>
-              <div><strong>{topics.reduce((sum, topic) => sum + topic.replies, 0).toLocaleString("ru-RU")}</strong><span>Ответов в списке</span></div>
-              <div><strong>24/7</strong><span>Активность</span></div>
-            </section>
+            {/* The old demo statistics were removed: they were not live platform metrics. */}
 
             {(page === "home" || page === "forum") && (
               <>
                 <section className="forum-section" id="forum-topics">
                   <div className="forum-section-title">
                     <div>
-                      <div className="forum-kicker">COMMUNITY DISCUSSIONS</div>
-                      <h2>Обсуждения сообщества</h2>
+                      <div className="forum-kicker">FORUM DISCUSSIONS</div>
+                      <h2>Темы форума</h2>
                     </div>
                     <button className="forum-link" onClick={() => {
                       setSelectedCategory(null);
@@ -1959,15 +2921,11 @@ export default function ForumShell({
                       <span>{"\u2315"}</span>
                       <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Поиск по темам..." />
                     </div>
-                    <select value={selectedCategory ?? ""} onChange={(e) => setSelectedCategory(e.target.value ? Number(e.target.value) : null)}>
-                      <option value="">Все категории</option>
-                      {categories.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-                    </select>
-                    <button className="forum-primary" onClick={() => setCreating(true)}>＋ Новая тема</button>
+                    <button className="forum-primary" onClick={startCreateTopic}>＋ Новая тема</button>
                   </div>
 
                   <div className="forum-list-caption">
-                    {selectedCategoryName} · Найдено тем: {totalTopics}
+                    Последние темы · Найдено: {totalTopics}
                   </div>
 
                   
@@ -1994,52 +2952,41 @@ export default function ForumShell({
                   <div className="topic-list">
                     {loading && <div className="forum-empty">Загрузка...</div>}
                     {!loading && topics.map((topic) => (
-                      <button className="topic-row" key={topic.id} onClick={() => void openTopic(topic.id)}>
+                      <article className="topic-row" key={topic.id} role="link" tabIndex={0}
+                        onClick={(event) => {
+                          const target = event.target;
+                          if (target instanceof Element && target.closest("button, a, input, video, audio, label")) return;
+                          void openTopic(topic.id);
+                        }}
+                        onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); void openTopic(topic.id); } }}>
                         <div className="topic-icon">{"\u25C6"}</div>
                         <div className="topic-main">
-                          <strong>{topic.title}</strong><TopicAttachmentPreview topicId={topic.id} />
-                          <span>{topic.category} <i>{"\u00B7"}</i> {topic.author} <i>{"\u00B7"}</i> {formatDate(topic.created_at)}</span>
+                          <button type="button" className="topic-row-title-button" onClick={() => void openTopic(topic.id)}>{topic.title}</button>
+                          <TopicAttachmentPreview topicId={topic.id} showVideoPreview />
+                          <span>{topic.author} <i>{"\u00B7"}</i> {formatDate(topic.created_at)}</span>
                           {topic.edited_at && <small className="forum-edited-marker">Редактировано {formatDateOnly(topic.edited_at)}</small>}
                           <HashtagChips tags={topic.tags || []} onSelect={selectForumTag} />
                         </div>
                         <div className="topic-metric"><strong>{topic.replies}</strong><span>ответов</span></div>
                         <div className="topic-metric"><strong>{topic.views.toLocaleString("ru-RU")}</strong><span>просмотров</span></div>
                         {topic.is_pinned ? <span className="forum-pin">Закреплено</span> : null}
-                        <span className="topic-arrow">{"\u203A"}</span>
-                      </button>
+                        <button type="button" className="topic-open-button" aria-label="Открыть тему" onClick={() => void openTopic(topic.id)}>›</button>
+                      </article>
                     ))}
                     {!loading && !topics.length && <div className="forum-empty">Тем пока нет. Создайте первую публикацию.</div>}
                   </div>
                 </section>
 
-                <section className="forum-section">
-                  <div className="forum-section-title">
-                    <div><div className="forum-kicker">EXPLORE</div><h2>Категории форума</h2></div>
-                  </div>
-                  <div className="category-grid">
-                    {categories.filter((item) => !["guides", "gaming-news"].includes(item.slug)).map((item) => (
-                      <button className="category-card" key={item.id} onClick={() => {
-                        setSelectedTag(null);
-                        setSelectedCategory(item.id);
-                        document.getElementById("forum-topics")?.scrollIntoView({ behavior: "smooth" });
-                      }}>
-                        <span className="category-icon">{"\u25C6"}</span>
-                        <strong>{item.name}</strong>
-                        <p>{item.description}</p>
-                        <small>{item.topic_count} тем <span>→</span></small>
-                      </button>
-                    ))}
-                  </div>
-                </section>
+
               </>
             )}
 
             {(page === "news" || page === "articles") && (
-              <section className="forum-section">
+              <section className="forum-section" id="publication-list">
                 <div className="forum-section-title">
                   <div>
                     <div className="forum-kicker">{page === "news" ? "LATEST UPDATES" : "EDITORIAL"}</div>
-                    <h2>{page === "news" ? "Новости игровой индустрии" : "Статьи и руководства"}</h2>
+                    <h2>{page === "news" ? "Новости игровой индустрии" : "Новые статьи и фотоматериалы"}</h2>
                   </div>
                   <span>{totalTopics} публикаций</span>
                 </div>
@@ -2065,35 +3012,56 @@ export default function ForumShell({
                     </div>
                   )}
 
-                  <div className="topic-list">
+                  <div className={page === "articles" ? "article-grid" : "topic-list"}>
                   {loading && <div className="forum-empty">Загрузка публикаций...</div>}
 
-                  {!loading && topics.map((topic) => (
-                    <button className="topic-row" key={topic.id} onClick={() => void openTopic(topic.id)}>
+                  {!loading && topics.map((topic) => page === "articles" ? (
+                    <article className="article-card" key={topic.id}>
+                      <div className="article-card-media">
+                        <div className="article-cover-placeholder"><span>VIAMUCUS</span><strong>PHOTO STORY</strong></div>
+                        <TopicAttachmentPreview topicId={topic.id} showVideoPreview />
+                      </div>
+                      <div className="article-card-body">
+                        <div className="article-card-meta">
+                          <span>{topic.author}</span>
+                          <time>{formatDate(topic.created_at)}</time>
+                        </div>
+                        <button type="button" className="article-card-title" onClick={() => void openTopic(topic.id)}>{topic.title}</button>
+                        <p className="article-card-excerpt">{stripArticleMarkup(topic.content).slice(0, 260) || "Откройте материал, чтобы прочитать полный разбор."}</p>
+                        {topic.edited_at && <small className="forum-edited-marker">Редактировано {formatDateOnly(topic.edited_at)}</small>}
+                        <HashtagChips tags={topic.tags || []} onSelect={selectForumTag} />
+                        <div className="article-card-footer">
+                          <span>Автор: {topic.author}</span>
+                          <span>{topic.views.toLocaleString("ru-RU")} просмотров · {topic.replies} ответов</span>
+                          <button type="button" onClick={() => void openTopic(topic.id)}>Читать статью →</button>
+                        </div>
+                      </div>
+                    </article>
+                  ) : (
+                    <article className="topic-row" key={topic.id} role="link" tabIndex={0}
+                      onClick={(event) => {
+                        const target = event.target;
+                        if (target instanceof Element && target.closest("button, a, input, video, audio, label")) return;
+                        void openTopic(topic.id);
+                      }}
+                      onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); void openTopic(topic.id); } }}>
                       <div className="topic-icon">{"\u25C6"}</div>
                       <div className="topic-main">
-                        <strong>{topic.title}</strong><TopicAttachmentPreview topicId={topic.id} />
-                        <span>{topic.category} <i>{"\u00B7"}</i> {topic.author} <i>{"\u00B7"}</i> {formatDate(topic.created_at)}</span>
-                          {topic.edited_at && <small className="forum-edited-marker">Редактировано {formatDateOnly(topic.edited_at)}</small>}
-                          <HashtagChips tags={topic.tags || []} onSelect={selectForumTag} />
+                        <button type="button" className="topic-row-title-button" onClick={() => void openTopic(topic.id)}>{topic.title}</button>
+                        <TopicAttachmentPreview topicId={topic.id} showVideoPreview />
+                        <span>{topic.author} <i>{"\u00B7"}</i> {formatDate(topic.created_at)}</span>
+                        {topic.edited_at && <small className="forum-edited-marker">Редактировано {formatDateOnly(topic.edited_at)}</small>}
+                        <HashtagChips tags={topic.tags || []} onSelect={selectForumTag} />
                       </div>
-                      <div className="topic-metric">
-                        <strong>{topic.replies}</strong>
-                        <span>ответов</span>
-                      </div>
-                      <div className="topic-metric">
-                        <strong>{topic.views.toLocaleString("ru-RU")}</strong>
-                        <span>просмотров</span>
-                      </div>
+                      <div className="topic-metric"><strong>{topic.replies}</strong><span>ответов</span></div>
+                      <div className="topic-metric"><strong>{topic.views.toLocaleString("ru-RU")}</strong><span>просмотров</span></div>
                       {topic.is_pinned ? <span className="forum-pin">Закреплено</span> : null}
-                      <span className="topic-arrow">{"\u203A"}</span>
-                    </button>
+                      <button type="button" className="topic-open-button" aria-label="Открыть публикацию" onClick={() => void openTopic(topic.id)}>›</button>
+                    </article>
                   ))}
 
                   {!loading && !topics.length && (
-                    <div className="forum-empty">
-                      В этой категории пока нет публикаций.
-                    </div>
+                    <div className="forum-empty">Публикаций пока нет.</div>
                   )}
                 </div>
               </section>
@@ -2103,7 +3071,7 @@ export default function ForumShell({
               <section className="forum-section">
                 <div className="forum-section-title">
                   <div>
-                    <div className="forum-kicker">COMMUNITY</div>
+                    <div className="forum-kicker">УЧАСТНИКИ</div>
                     <h2>Участники VIAMUCUS</h2>
                   </div>
                 </div>
@@ -2155,7 +3123,7 @@ export default function ForumShell({
               <section className="forum-section">
                 <div className="forum-section-title">
                   <div>
-                    <div className="forum-kicker">YOUR ACCOUNT</div>
+                    <div className="forum-kicker">ПРОФИЛЬ</div>
                     <h2>Профиль пользователя</h2>
                   </div>
                   <div className="profile-privacy-links">
@@ -2254,6 +3222,218 @@ export default function ForumShell({
                       </button>
                     </div>
                   </form>
+                )}
+
+                {!profileLoading && profile && (
+                  <section className="account-security-section">
+                    <div className="account-security-heading">
+                      <div>
+                        <div className="forum-kicker">ACCOUNT SECURITY</div>
+                        <h3>Безопасность аккаунта</h3>
+                        <p>Изменение контактного адреса и пароля требует подтверждения текущим паролем.</p>
+                      </div>
+                    </div>
+
+                    <div className="account-security-grid">
+                      <form className="account-security-card" onSubmit={changeAccountEmail}>
+                        <h4>Изменить email</h4>
+                        <p className="account-security-description">Текущий адрес: <strong>{profile.email}</strong></p>
+                        <label>
+                          Новый адрес электронной почты
+                          <input
+                            type="email"
+                            autoComplete="email"
+                            required
+                            maxLength={254}
+                            value={accountEmailNew}
+                            onChange={(event) => setAccountEmailNew(event.target.value)}
+                            placeholder="name@example.com"
+                          />
+                        </label>
+                        <label>
+                          Текущий пароль
+                          <input
+                            type="password"
+                            autoComplete="current-password"
+                            required
+                            value={accountEmailPassword}
+                            onChange={(event) => setAccountEmailPassword(event.target.value)}
+                          />
+                        </label>
+                        <p className="account-security-hint">Адрес изменится сразу. Отправка писем и проверка почты не используются.</p>
+                        <button className="forum-secondary" type="submit" disabled={accountEmailBusy}>
+                          {accountEmailBusy ? "Обновление..." : "Изменить email"}
+                        </button>
+                      </form>
+
+                      <form className="account-security-card" onSubmit={changeAccountPassword}>
+                        <h4>Изменить пароль</h4>
+                        <p className="account-security-description">Используйте пароль длиной не менее 8 символов.</p>
+                        <label>
+                          Текущий пароль
+                          <input
+                            type="password"
+                            autoComplete="current-password"
+                            required
+                            value={accountPasswordCurrent}
+                            onChange={(event) => setAccountPasswordCurrent(event.target.value)}
+                          />
+                        </label>
+                        <label>
+                          Новый пароль
+                          <input
+                            type="password"
+                            autoComplete="new-password"
+                            minLength={8}
+                            maxLength={128}
+                            required
+                            value={accountPasswordNew}
+                            onChange={(event) => setAccountPasswordNew(event.target.value)}
+                          />
+                        </label>
+                        <label>
+                          Повторите новый пароль
+                          <input
+                            type="password"
+                            autoComplete="new-password"
+                            minLength={8}
+                            maxLength={128}
+                            required
+                            value={accountPasswordConfirm}
+                            onChange={(event) => setAccountPasswordConfirm(event.target.value)}
+                          />
+                        </label>
+                        <button className="forum-secondary" type="submit" disabled={accountPasswordBusy}>
+                          {accountPasswordBusy ? "Обновление..." : "Изменить пароль"}
+                        </button>
+                      </form>
+                    </div>
+                    {accountSecurityError && <div className="account-security-message is-error" role="alert">{accountSecurityError}</div>}
+                    {accountSecurityNotice && <div className="account-security-message" role="status">{accountSecurityNotice}</div>}
+                  </section>
+                )}
+
+                {!profileLoading && profile && (
+                  <section className={`account-deletion-card${accountDeletion?.pending ? " is-pending" : ""}`}>
+                    <div>
+                      <div className="forum-kicker">ACCOUNT CONTROL</div>
+                      <h3>{accountDeletion?.pending ? "Удаление профиля запланировано" : "Удаление профиля"}</h3>
+                      {accountDeletion?.pending ? (
+                        <p>
+                          Запрос ожидает завершения. Плановая дата:{" "}
+                          <strong>
+                            {accountDeletion.scheduled_for
+                              ? new Date(accountDeletion.scheduled_for.replace(" ", "T") + "Z").toLocaleString("ru-RU")
+                              : "уточняется"}
+                          </strong>.
+                          До этой даты вы можете отменить запрос, подтвердив пароль.
+                        </p>
+                      ) : (
+                        <p>
+                          Вы можете запланировать удаление профиля. Предусмотрен 30-дневный период,
+                          в течение которого запрос можно отменить после подтверждения пароля.
+                        </p>
+                      )}
+                    </div>
+                    {accountDeletion?.pending ? (
+                      <button
+                        type="button"
+                        className="forum-secondary account-restore-button"
+                        onClick={() => { setDeletionDialog("cancel"); setDeletionPassword(""); setDeletionConfirmation(""); }}
+                      >
+                        Отменить удаление
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="account-delete-button"
+                        onClick={() => { setDeletionDialog("request"); setDeletionPassword(""); setDeletionConfirmation(""); }}
+                      >
+                        Запланировать удаление
+                      </button>
+                    )}
+                  </section>
+                )}
+
+                {deletionNotice && <div className="account-deletion-notice" role="status">{deletionNotice}</div>}
+
+                {deletionDialog && (
+                  <div
+                    className="account-deletion-overlay"
+                    role="presentation"
+                    onMouseDown={(event) => {
+                      if (event.target === event.currentTarget && !deletionBusy) setDeletionDialog(null);
+                    }}
+                  >
+                    <section className="account-deletion-dialog" role="dialog" aria-modal="true" aria-labelledby="account-deletion-title">
+                      <div className="forum-kicker">ACCOUNT SECURITY</div>
+                      <h3 id="account-deletion-title">
+                        {deletionDialog === "request" ? "Подтверждение удаления профиля" : "Восстановление профиля"}
+                      </h3>
+                      {deletionDialog === "request" ? (
+                        <>
+                          <p>
+                            Запрос будет отложен на 30 дней. В этот период вы сможете восстановить профиль.
+                            После окончания срока личные данные аккаунта будут обезличены, а публичные публикации
+                            и комментарии останутся с пометкой «Удалённый пользователь».
+                          </p>
+                          <label>
+                            Пароль от аккаунта
+                            <input
+                              type="password"
+                              autoComplete="current-password"
+                              value={deletionPassword}
+                              onChange={(event) => setDeletionPassword(event.target.value)}
+                            />
+                          </label>
+                          <label>
+                            Для подтверждения введите «УДАЛИТЬ»
+                            <input
+                              value={deletionConfirmation}
+                              onChange={(event) => setDeletionConfirmation(event.target.value)}
+                              autoComplete="off"
+                            />
+                          </label>
+                        </>
+                      ) : (
+                        <>
+                          <p>
+                            Чтобы отменить запрос и сохранить профиль, подтвердите личность паролем от аккаунта.
+                          </p>
+                          <label>
+                            Пароль от аккаунта
+                            <input
+                              type="password"
+                              autoComplete="current-password"
+                              value={deletionPassword}
+                              onChange={(event) => setDeletionPassword(event.target.value)}
+                            />
+                          </label>
+                        </>
+                      )}
+                      <div className="account-deletion-dialog-actions">
+                        <button type="button" className="forum-secondary" disabled={deletionBusy} onClick={() => setDeletionDialog(null)}>
+                          Отмена
+                        </button>
+                        <button
+                          type="button"
+                          className={deletionDialog === "request" ? "account-delete-button" : "forum-primary"}
+                          disabled={
+                            deletionBusy ||
+                            !deletionPassword ||
+                            (deletionDialog === "request" && deletionConfirmation.trim().toUpperCase() !== "УДАЛИТЬ")
+                          }
+                          onClick={() => void (deletionDialog === "request" ? submitAccountDeletion() : restoreAccount())}
+                        >
+                          {deletionBusy
+                            ? "Обработка..."
+                            : deletionDialog === "request"
+                              ? "Подтвердить запрос"
+                              : "Восстановить профиль"}
+                        </button>
+                      </div>
+                    </section>
+                  </div>
                 )}
 
                 {!profileLoading && !profile && (
@@ -2411,7 +3591,7 @@ export default function ForumShell({
         <footer className="forum-footer">
           <span>VIAMUCUS</span>
           <span className="forum-footer-donate"><strong>Донат</strong><a href="https://ko-fi.com/" target="_blank" rel="noopener noreferrer">Поддержать проект</a></span>
-          <span>В© 2026</span>
+          <span>© 2026</span>
         </footer>
       </div>
     </main>
