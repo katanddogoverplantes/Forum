@@ -61,6 +61,14 @@ class _PgConnectionWrapper:
     def rollback(self) -> None:
         self._conn.rollback()
 
+    def executescript(self, script: str) -> None:
+        normalized = script.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY")
+        statements = [s.strip() for s in normalized.split(";") if s.strip()]
+        with self._conn.cursor() as cur:
+            for stmt in statements:
+                cur.execute(stmt)
+        self._conn.commit()
+
     def close(self) -> None:
         self._conn.close()
 
@@ -139,10 +147,3 @@ def init_chat_access() -> None:
                 "ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0"
             )
 
-    def executescript(self, script: str) -> None:
-        normalized = script.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY")
-        statements = [s.strip() for s in normalized.split(";") if s.strip()]
-        with self._conn.cursor() as cur:
-            for stmt in statements:
-                cur.execute(stmt)
-        self._conn.commit()
