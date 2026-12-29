@@ -1849,7 +1849,7 @@ def set_forum_topic_tags(
             if tag is None:
                 created_count = db.execute("""
                     SELECT COUNT(*) FROM forum_tags
-                    WHERE created_by=? AND created_at >= (CURRENT_TIMESTAMP - INTERVAL '1 day')
+                    WHERE created_by=? AND NULLIF(BTRIM(created_at::text), '')::timestamptz >= (CURRENT_TIMESTAMP - INTERVAL '1 day')
                 """, (user["id"],)).fetchone()[0]
 
                 if created_count >= 12:
