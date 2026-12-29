@@ -2081,8 +2081,6 @@ def _get_users_columns(db) -> set[str]:
 
 
 # VIAMUCUS_DIRECTORY_USERS_V1
-@router.get("/directory/users")
-
 def _first_val(row, default=0):
     if row is None:
         return default
@@ -2095,6 +2093,8 @@ def _first_val(row, default=0):
         return row[0]
     except Exception:
         return default
+
+@router.get("/directory/users")
 
 def get_forum_user_directory(
     q: str = "",
