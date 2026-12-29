@@ -1,4 +1,4 @@
-﻿import os
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -38,6 +38,7 @@ app.add_middleware(
         "null",
         "https://viamucus.pages.dev",
         "https://forum-nr7.pages.dev",
+        "https://my-frontend.katanddog18.workers.dev",
         "https://frontend.katanddog18.workers.dev",
         "http://localhost:5173",
         "http://127.0.0.1:5173",
