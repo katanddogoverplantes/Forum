@@ -9,3 +9,5 @@ pwdlib[argon2]
 
 email-validator
 python-multipart>=0.0.20
+
+psycopg[binary]>=3.1

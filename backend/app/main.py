@@ -1,4 +1,5 @@
-﻿from contextlib import asynccontextmanager
+﻿import os
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -35,6 +36,9 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         "null",
+        "https://viamucus.pages.dev",
+        "https://forum-nr7.pages.dev",
+        "https://frontend.katanddog18.workers.dev",
         "http://localhost:5173",
         "http://127.0.0.1:5173",
         "http://localhost:4173",
@@ -54,7 +58,6 @@ app.include_router(admin_router)
 # Social and platform features
 app.include_router(extended_router)
 app.include_router(dm_router)
-
 app.include_router(forum_router)
 
 
@@ -79,7 +82,7 @@ def database_health():
     with get_db() as connection:
         connection.execute("SELECT 1").fetchone()
 
-    return {"status": "ok", "database": "sqlite"}
-
-
-
+    return {
+        "status": "ok",
+        "database": "postgres" if os.getenv("DATABASE_URL") else "sqlite",
+    }
