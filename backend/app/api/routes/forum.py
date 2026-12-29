@@ -1847,10 +1847,14 @@ def set_forum_topic_tags(
                 raise HTTPException(400, f"Хештег #{name} заблокирован")
 
             if tag is None:
-                created_count = db.execute("""
-                    SELECT COUNT(*) FROM forum_tags
+                row = db.execute("""
+                    SELECT COUNT(*) AS cnt FROM forum_tags
                     WHERE created_by=? AND NULLIF(BTRIM(created_at::text), '')::timestamptz >= (CURRENT_TIMESTAMP - INTERVAL '1 day')
-                """, (user["id"],)).fetchone()[0]
+                """, (user["id"],)).fetchone()
+                if isinstance(row, dict):
+                    created_count = int(row.get("cnt", next(iter(row.values()), 0)))
+                else:
+                    created_count = int(row[0]) if row else 0
 
                 if created_count >= 12:
                     raise HTTPException(
