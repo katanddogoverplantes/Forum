@@ -51,6 +51,21 @@ class _PgConnectionWrapper:
         self._conn = conn
 
     def execute(self, sql: str, params: Iterable[Any] = ()) -> _PgCursorWrapper:
+        stripped = sql.strip()
+        m = re.match(r"^PRAGMA\s+table_info\((['\"]?)([a-zA-Z0-9_]+)\1\)\s*;?$", stripped, re.IGNORECASE)
+        if m:
+            table_name = m.group(2)
+            cur = self._conn.cursor()
+            cur.execute(
+                """
+                SELECT column_name AS name
+                FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = %s
+                ORDER BY ordinal_position
+                """,
+                (table_name,),
+            )
+            return _PgCursorWrapper(cur)
         cur = self._conn.cursor()
         cur.execute(_adapt_sql(sql), tuple(params))
         return _PgCursorWrapper(cur)
