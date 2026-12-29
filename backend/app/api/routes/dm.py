@@ -1,4 +1,4 @@
-﻿from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from app.core.database import get_db
@@ -272,7 +272,14 @@ def list_conversations(user=Depends(current_user)):
                 ELSE c.user_low_id
               END
             WHERE p.hidden_at IS NULL
-            ORDER BY COALESCE(last_message_id, 0) DESC, c.id DESC
+            ORDER BY COALESCE((
+                    SELECT m.id
+                    FROM dm_messages m
+                    WHERE m.conversation_id=c.id
+                      AND m.id > p.cleared_before_message_id
+                    ORDER BY m.id DESC
+                    LIMIT 1
+                ), 0) DESC, c.id DESC
         """, (uid, uid, uid)).fetchall()
 
         result = []

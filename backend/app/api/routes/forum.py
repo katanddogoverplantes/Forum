@@ -1,4 +1,4 @@
-﻿import sqlite3
+import sqlite3
 
 import uuid
 import re
@@ -1032,7 +1032,7 @@ def create_post(
 
         for mentioned_username in mentioned:
             mentioned_user = db.execute(
-                "SELECT id, username FROM users WHERE username = ? COLLATE "C"",
+                "SELECT id, username FROM users WHERE username = ?",
                 (mentioned_username,)
             ).fetchone()
 
