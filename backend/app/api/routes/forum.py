@@ -2028,6 +2028,17 @@ def moderate_forum_tag(
 
 
 
+def _extract_col_name(row, fallback_idx: int) -> str | None:
+    if isinstance(row, dict):
+        return row.get("column_name") or row.get("name")
+    mapping = getattr(row, "_mapping", None)
+    if mapping is not None:
+        return mapping.get("column_name") or mapping.get("name")
+    try:
+        return row[fallback_idx]
+    except Exception:
+        return getattr(row, "column_name", None) or getattr(row, "name", None)
+
 def _get_users_columns(db) -> set[str]:
     bind = getattr(db, "get_bind", lambda: None)()
     dialect = getattr(getattr(bind, "dialect", None), "name", "") or ""
@@ -2042,17 +2053,20 @@ def _get_users_columns(db) -> set[str]:
             "SELECT column_name FROM information_schema.columns "
             "WHERE table_schema = 'public' AND table_name = 'users'"
         ).fetchall()
-        return {row[0] for row in rows}
+        cols = {_extract_col_name(r, 0) for r in rows}
+        return {c for c in cols if c}
 
     try:
         rows = db.execute("PRAGMA table_info(users)").fetchall()
-        return {row[1] for row in rows}
+        cols = {_extract_col_name(r, 1) for r in rows}
+        return {c for c in cols if c}
     except Exception:
         rows = db.execute(
             "SELECT column_name FROM information_schema.columns "
             "WHERE table_schema = 'public' AND table_name = 'users'"
         ).fetchall()
-        return {row[0] for row in rows}
+        cols = {_extract_col_name(r, 0) for r in rows}
+        return {c for c in cols if c}
 
 
 # VIAMUCUS_DIRECTORY_USERS_V1
