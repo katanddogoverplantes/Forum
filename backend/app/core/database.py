@@ -11,20 +11,21 @@ DATABASE_PATH = Path(__file__).resolve().parents[2] / "comind_soon.db"
 
 def _adapt_sql(sql: str) -> str:
     if not DATABASE_URL:
-        adapted = re.sub(
-            r"\bINSERT\s+OR\s+IGNORE\s+INTO\b",
-            "INSERT INTO",
-            sql,
-            flags=re.IGNORECASE,
-        )
-        if adapted != sql and "ON CONFLICT" not in adapted.upper():
-            adapted = re.sub(
-                r"(;\s*)$",
-                r" ON CONFLICT DO NOTHING\1",
-                adapted.rstrip(),
-            ) if adapted.rstrip().endswith(";") else adapted + " ON CONFLICT DO NOTHING"
-        sql = adapted
         return sql
+    adapted = re.sub(
+        r"\bINSERT\s+OR\s+IGNORE\s+INTO\b",
+        "INSERT INTO",
+        sql,
+        flags=re.IGNORECASE,
+    )
+    if adapted != sql and "ON CONFLICT" not in adapted.upper():
+        stripped = adapted.rstrip()
+        adapted = (
+            re.sub(r"(;\s*)$", r" ON CONFLICT DO NOTHING\1", stripped)
+            if stripped.endswith(";")
+            else stripped + " ON CONFLICT DO NOTHING"
+        )
+    sql = adapted
     sql = re.sub(r"\bINTEGER PRIMARY KEY AUTOINCREMENT\b", "SERIAL PRIMARY KEY", sql, flags=re.I)
     sql = re.sub(r"\bPRAGMA\s+foreign_keys\s*=\s*ON\s*;?", "", sql, flags=re.I)
     parts: list[str] = []
