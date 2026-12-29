@@ -2083,6 +2083,19 @@ def _get_users_columns(db) -> set[str]:
 # VIAMUCUS_DIRECTORY_USERS_V1
 @router.get("/directory/users")
 
+def _first_val(row, default=0):
+    if row is None:
+        return default
+    if isinstance(row, dict):
+        return next(iter(row.values()), default)
+    mapping = getattr(row, "_mapping", None)
+    if mapping is not None:
+        return next(iter(mapping.values()), default)
+    try:
+        return row[0]
+    except Exception:
+        return default
+
 def get_forum_user_directory(
     q: str = "",
     limit: int = 200,
@@ -2149,10 +2162,10 @@ def get_forum_user_directory(
         where = " WHERE " + " AND ".join(where_parts)
         from_clause = "FROM users u LEFT JOIN user_privacy up ON up.user_id=u.id"
 
-        total = db.execute(
+        total = _first_val(db.execute(
             "SELECT COUNT(*) " + from_clause + where,
             params,
-        ).fetchone()[0]
+        ).fetchone())
 
         rows = db.execute(
             f"""
