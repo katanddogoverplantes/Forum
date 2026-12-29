@@ -17,6 +17,38 @@ type User = {
 
 type Mode = "login" | "register";
 
+function authModeFromAddress(): Mode {
+  const hashPath = window.location.hash.startsWith("#/")
+    ? window.location.hash.slice(1).split("?")[0]
+    : "";
+  const path = (hashPath || window.location.pathname).replace(/\/+$/, "") || "/";
+  return path.toLowerCase() === "/register" ? "register" : "login";
+}
+
+function authAddress(mode: Mode): string {
+  const url = new URL(window.location.href);
+  const path = mode === "register" ? "/register" : "/login";
+  if (["file:", "capacitor:", "ionic:"].includes(url.protocol)) {
+    url.search = "";
+    url.hash = `#${path}`;
+    return url.pathname + url.search + url.hash;
+  }
+  url.pathname = path;
+  url.search = "";
+  url.hash = "";
+  return url.pathname;
+}
+
+function homeAddress(): string {
+  const url = new URL(window.location.href);
+  if (["file:", "capacitor:", "ionic:"].includes(url.protocol)) {
+    url.search = "";
+    url.hash = "#/";
+    return url.pathname + url.search + url.hash;
+  }
+  return "/";
+}
+
 async function apiRequest<T>(
   path: string,
   options: RequestInit = {},
@@ -46,7 +78,7 @@ async function apiRequest<T>(
 }
 
 export default function App() {
-  const [mode, setMode] = useState<Mode>("login");
+  const [mode, setMode] = useState<Mode>(() => authModeFromAddress());
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -61,6 +93,22 @@ export default function App() {
   const [bgAccent, setBgAccent] = useState(() => localStorage.getItem("comind_bg_accent") || "#7855e8");
   const [bgGlow, setBgGlow] = useState(() => localStorage.getItem("comind_bg_glow") || "#258bcb");
   const [bgIntensity, setBgIntensity] = useState(() => Number(localStorage.getItem("comind_bg_intensity") || 55));
+
+  useEffect(() => {
+    if (!error && !notice) return;
+    const timer = window.setTimeout(() => { setError(""); setNotice(""); }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [error, notice]);
+
+  useEffect(() => {
+    const syncMode = () => setMode(authModeFromAddress());
+    window.addEventListener("popstate", syncMode);
+    window.addEventListener("hashchange", syncMode);
+    return () => {
+      window.removeEventListener("popstate", syncMode);
+      window.removeEventListener("hashchange", syncMode);
+    };
+  }, []);
 
   useEffect(() => {
     localStorage.setItem("comind_bg_base", bgBase);
@@ -86,7 +134,15 @@ export default function App() {
           headers: { Authorization: `Bearer ${token}` },
         });
 
-        if (!cancelled) setUser(profile);
+        if (!cancelled) {
+          const currentPath = window.location.hash.startsWith("#/")
+            ? window.location.hash.slice(1).split("?")[0]
+            : window.location.pathname;
+          if (currentPath === "/login" || currentPath === "/register") {
+            window.history.replaceState({ viamucusSection: "home" }, "", homeAddress());
+          }
+          setUser(profile);
+        }
       } catch {
         localStorage.removeItem("comind_access_token");
       } finally {
@@ -102,6 +158,7 @@ export default function App() {
 
   function changeMode(nextMode: Mode) {
     setMode(nextMode);
+    window.history.pushState({ viamucusAuthMode: nextMode }, "", authAddress(nextMode));
     setError("");
     setNotice("");
   }
@@ -158,6 +215,7 @@ export default function App() {
         },
       });
 
+      window.history.replaceState({ viamucusSection: "home" }, "", homeAddress());
       setUser(profile);
       setPassword("");
       setNotice("");
@@ -176,10 +234,11 @@ export default function App() {
 
   function logout() {
     localStorage.removeItem("comind_access_token");
+    window.history.replaceState({}, "", authAddress("login"));
     setUser(null);
     setPassword("");
     setError("");
-    setNotice("Вы вышли из аккаунта.");
+    setNotice("");
     setMode("login");
   }
 
@@ -187,7 +246,7 @@ export default function App() {
     return (
       <main className="app-shell">
         <div className="loading-card">
-          <div className="brand-mark">C</div>
+          <div className="brand-mark">V</div>
           <p>Подключение к VIAMUCUS…</p>
         </div>
       </main>
@@ -204,7 +263,7 @@ export default function App() {
       <div className="ambient ambient-two" />
       <section className="auth-card">
         <div className="brand">
-          <div className="brand-mark">C</div>
+          <div className="brand-mark">V</div>
           <span>VIAMUCUS</span>
         </div>
         <div className="background-editor">

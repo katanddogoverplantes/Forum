@@ -853,6 +853,32 @@ export default function ForumShell({
   const [replyText, setReplyText] = useState("");
   const [replyTargetPostId, setReplyTargetPostId] = useState<number | null>(null);
   const [newFiles, setNewFiles] = useState<File[]>([]);
+  const removePendingNewFile = (idx: number) => {
+    setNewFiles((prev) => prev.filter((_, i) => i !== idx));
+  };
+  const [removedAttachmentIds, setRemovedAttachmentIds] = useState<number[]>([]);
+  const toggleRemoveAttachment = (attachmentId: number) => {
+    setRemovedAttachmentIds((prev) =>
+      prev.includes(attachmentId) ? prev.filter((id) => id !== attachmentId) : [...prev, attachmentId]
+    );
+  };
+  const deleteAttachmentNow = async (attachmentId: number) => {
+    setSaving(true);
+    setError("");
+    try {
+      await api.deleteForumAttachment(attachmentId);
+      setRemovedAttachmentIds((prev) => prev.filter((id) => id !== attachmentId));
+      if (activeTopicId) {
+        await openTopic(activeTopicId);
+      }
+      await loadTopics();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "?? ??????? ??????? ????????");
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const [replyFiles, setReplyFiles] = useState<File[]>([]);
   const [editTitle, setEditTitle] = useState("");
   const [editContent, setEditContent] = useState("");
@@ -1459,7 +1485,7 @@ export default function ForumShell({
     setNewTitle("");
     setNewText("");
     setNewTags("");
-    setNewFiles([]);
+    setNewFiles([]); setRemovedAttachmentIds([]);
     setCreating(true);
     window.dispatchEvent(new Event("popstate"));
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1854,9 +1880,11 @@ export default function ForumShell({
       await setForumTopicTags(topic.id, parseForumHashtags(newTags), false);
       setNewTags("");
       for (const file of newFiles) {
-        await api.uploadForumAttachment("topic", topic.id, file);
+        for (const attId of removedAttachmentIds) { await api.deleteForumAttachment(attId); }
+      setRemovedAttachmentIds([]);
+      await api.uploadForumAttachment("topic", topic.id, file);
       }
-      setNewFiles([]);
+      setNewFiles([]); setRemovedAttachmentIds([]);
       setNewTitle("");
       setNewText("");
       setCreating(false);
@@ -3599,3 +3627,8 @@ export default function ForumShell({
 }
 
 
+
+
+export async function deleteForumAttachment(attachmentId: number): Promise<void> {
+  await requestJson(`/api/forum/attachments/${attachmentId}`, { method: "DELETE" });
+}

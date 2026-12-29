@@ -64,3 +64,32 @@ input {
   outline: 2px solid #a78bfa;
   outline-offset: 3px;
 }
+
+
+/* Neutral close-button treatment across VIAMUCUS dialogs and panels. */
+button[aria-label*="Закрыть"],
+button[title*="Закрыть"],
+.tools-close,
+.forum-error button,
+.viamucus-preview-header button,
+.viamucus-media-lightbox-close,
+.forum-public-profile-close {
+  color: #c2c8d2 !important;
+}
+button[aria-label*="Закрыть"]:hover,
+button[title*="Закрыть"]:hover,
+.tools-close:hover,
+.forum-error button:hover,
+.viamucus-preview-header button:hover,
+.viamucus-media-lightbox-close:hover,
+.forum-public-profile-close:hover {
+  color: #f1f3f6 !important;
+}
+.forum-hashtag-modal-close,
+.workspace-confirm-cancel {
+  color: #c2c8d2 !important;
+}
+.forum-hashtag-modal-close:hover,
+.workspace-confirm-cancel:hover {
+  color: #f1f3f6 !important;
+}

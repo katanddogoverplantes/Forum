@@ -1,44 +1,42 @@
-﻿import { useState } from "react";
-import FeaturePanel from "./FeaturePanel";
+import { useState } from "react";
 import DirectMessages from "./DirectMessages";
+import FeaturePanel from "./FeaturePanel";
+import "./DirectMessages.css";
+import "./FeaturePanel.css";
 
 export default function MainWindow({
   username,
   userId,
-  onLogout,
 }: {
   username: string;
-  userId?: number;
-  userIsAdmin?: boolean;
-  onLogout: () => void;
+  userId: number;
 }) {
   const [showFeatures, setShowFeatures] = useState(false);
 
   return (
-    <main className="min-h-screen w-full bg-[#080d1c] text-white">
-      <header className="flex items-center justify-between border-b border-white/10 px-5 py-4">
-        <div>
-          <h1 className="text-xl font-bold">VIAMUCUS</h1>
-          <p className="text-sm text-gray-400">{username}</p>
+    <div className="chats-page">
+      <header className="chats-page-header">
+        <div className="chats-page-heading">
+          <div className="chats-page-mark" aria-hidden="true">
+            <span>✉</span>
+            <i />
+          </div>
+          <div className="chats-page-copy">
+            <div className="chats-page-eyebrow">VIAMUCUS / PRIVATE SPACE</div>
+            <h1>Чаты</h1>
+            <p>Личные сообщения и запросы на связь — в одном месте.</p>
+          </div>
         </div>
-
-        <div className="flex gap-3">
-          <button
-            onClick={() => setShowFeatures(!showFeatures)}
-            className="rounded-lg bg-purple-600 px-4 py-2 hover:bg-purple-500"
-          >
-            Функции
-          </button>
-
-          <button
-            onClick={onLogout}
-            className="rounded-lg border border-white/20 px-4 py-2 hover:bg-white/10"
-          >
-            Выйти
+        <div className="chats-page-header-actions">
+          <button type="button" className="chats-tools-button" onClick={() => setShowFeatures(true)}>
+            <span>⚙</span> Инструменты
           </button>
         </div>
       </header>
 
+      <section className="chats-page-content" aria-label="Центр общения">
+        <DirectMessages userId={userId} />
+      </section>
       {showFeatures && (
         <FeaturePanel
           username={username}
@@ -49,12 +47,6 @@ export default function MainWindow({
           onCommunityDeleted={() => {}}
         />
       )}
-
-      <section className="p-4">
-        <DirectMessages userId={userId} />
-      </section>
-    </main>
+    </div>
   );
 }
-
-

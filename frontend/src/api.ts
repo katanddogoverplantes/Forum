@@ -90,6 +90,13 @@ export type Message = ApiRecord & {
   edited_at?: string | null;
 };
 
+export type AccountDeletionStatus = {
+  pending: boolean;
+  requested_at: string | null;
+  scheduled_for: string | null;
+  recovery_days: number;
+};
+
 export type Profile = {
   id: number;
   username: string;
@@ -372,6 +379,40 @@ export const api = {
     });
   },
 
+
+
+  getAccountDeletionStatus(): Promise<AccountDeletionStatus> {
+    return request<AccountDeletionStatus>("/api/auth/deletion-status");
+  },
+
+  requestAccountDeletion(password: string, confirmation: string) {
+    return request<{ status: string; scheduled_for?: string; recovery_days?: number }>(
+      "/api/auth/deletion-request",
+      { method: "POST", body: body({ password, confirmation }) },
+    );
+  },
+
+  cancelAccountDeletion(password: string) {
+    return request<{ status: string }>("/api/auth/deletion-cancel", {
+      method: "POST",
+      body: body({ password }),
+    });
+  },
+
+  changeAccountPassword(currentPassword: string, newPassword: string) {
+    return request<{ status: string }>("/api/auth/change-password", {
+      method: "POST",
+      body: body({ current_password: currentPassword, new_password: newPassword }),
+    });
+  },
+
+  changeAccountEmail(currentPassword: string, newEmail: string) {
+    return request<{ status: string; email: string }>("/api/auth/change-email", {
+      method: "POST",
+      body: body({ current_password: currentPassword, new_email: newEmail }),
+    });
+  },
+
   getPrivacySettings(): Promise<PrivacySettings> {
     return request("/api/privacy/settings");
   },
@@ -524,6 +565,10 @@ export const api = {
     return request(`/api/forum/topics/${id}`);
   },
 
+  getForumTopicAttachments(id: number): Promise<ForumAttachment[]> {
+    return request(`/api/forum/topics/${id}/attachments`);
+  },
+
   getForumTopicBySlug(slug: string): Promise<ForumTopic> {
     return request(`/api/forum/topics/by-slug/${encodeURIComponent(slug)}`);
   },
@@ -664,90 +709,182 @@ export { API_URL };
 
 
 export async function previewForumAttachment(id: number, filename: string): Promise<void> {
-  const token = localStorage.getItem("comind_access_token");
+  const token = localStorage.getItem("comind_access_token") || localStorage.getItem("access_token");
   if (!token) throw new Error("Необходима авторизация");
 
-  const base = API_URL.TrimEnd("/");
-  const response = await fetch(`${base}/api/forum/attachments/${id}/download`, {
-    headers: { Authorization: `Bearer ${token}` }
-  });
+  const base = API_URL.replace(/\/+$/, "");
+  let response: Response;
+  try {
+    response = await fetch(`${base}/api/forum/attachments/${id}/download`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  } catch {
+    throw new Error("Не удалось подключиться к серверу вложений. Проверьте, запущен ли backend.");
+  }
 
-  if (!response.ok) throw new Error("Не удалось открыть файл");
-  const blob = await response.blob();
-  const url = URL.createObjectURL(blob);
+  if (!response.ok) {
+    if (response.status === 401 || response.status === 403) {
+      throw new Error("Нет доступа к файлу. Обновите сеанс и попробуйте снова.");
+    }
+    if (response.status === 404) throw new Error("Файл не найден на сервере.");
+    throw new Error(`Не удалось открыть файл (HTTP ${response.status}).`);
+  }
+
+  const originalBlob = await response.blob();
   const ext = (filename.split(".").pop() || "").toLowerCase();
-
-  const types: Record<string, string> = {
-    jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png",
-    gif: "image/gif", webp: "image/webp",
-    mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime",
-    mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg",
-    m4a: "audio/mp4", pdf: "application/pdf"
+  const extensionTypes: Record<string, string> = {
+    jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp", bmp: "image/bmp",
+    mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime", m4v: "video/mp4", ogv: "video/ogg",
+    ogg: "audio/ogg", mp3: "audio/mpeg", wav: "audio/wav", m4a: "audio/mp4", aac: "audio/aac", flac: "audio/flac",
+    pdf: "application/pdf",
   };
+  const headerMime = (response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+  const blobMime = (originalBlob.type || "").split(";")[0].trim().toLowerCase();
+  const usefulMime = (value: string) => value.startsWith("image/") || value.startsWith("video/") || value.startsWith("audio/") || value === "application/pdf";
+  const mime = usefulMime(headerMime) ? headerMime : usefulMime(blobMime) ? blobMime : extensionTypes[ext] || "application/octet-stream";
+  const blob = new Blob([originalBlob], { type: mime });
+  const url = URL.createObjectURL(blob);
 
-  const mime = blob.type || types[ext] || "";
   const overlay = document.createElement("div");
   overlay.className = "viamucus-preview-backdrop";
-
   const dialog = document.createElement("div");
   dialog.className = "viamucus-preview-dialog";
-
   const header = document.createElement("div");
   header.className = "viamucus-preview-header";
-
   const title = document.createElement("span");
   title.textContent = filename;
-
   const close = document.createElement("button");
+  close.type = "button";
   close.textContent = "Закрыть";
-  close.onclick = () => {
-    overlay.remove();
-    URL.revokeObjectURL(url);
-  };
-
-  header.append(title, close);
-
   const content = document.createElement("div");
   content.className = "viamucus-preview-content";
+  content.style.overflow = "auto";
 
-  let media: HTMLElement;
+  const zoomBar = document.createElement("div");
+  zoomBar.className = "viamucus-preview-zoom";
+  const zoomOut = document.createElement("button");
+  zoomOut.type = "button";
+  zoomOut.textContent = "−";
+  const zoomRange = document.createElement("input");
+  zoomRange.type = "range";
+  zoomRange.min = "25"; zoomRange.max = "150"; zoomRange.step = "5"; zoomRange.value = "100";
+  const zoomValue = document.createElement("strong");
+  zoomValue.textContent = "100%";
+  const zoomIn = document.createElement("button");
+  zoomIn.type = "button"; zoomIn.textContent = "+";
+  const zoomReset = document.createElement("button");
+  zoomReset.type = "button"; zoomReset.textContent = "100%";
+  let fittedImageWidth = 0;
+  const setZoom = (value: number, image?: HTMLImageElement) => {
+    const next = Math.max(25, Math.min(150, value));
+    zoomRange.value = String(next);
+    zoomValue.textContent = `${next}%`;
+    if (image && fittedImageWidth) image.style.width = `${Math.round(fittedImageWidth * next / 100)}px`;
+  };
+  const prepareImageZoom = (image: HTMLImageElement) => {
+    const fit = () => {
+      if (!image.naturalWidth || !image.naturalHeight) return;
+      const maxWidth = Math.max(240, Math.min(window.innerWidth * .9, 1400) - 40);
+      const maxHeight = Math.max(240, window.innerHeight * .78);
+      const scale = Math.min(1, maxWidth / image.naturalWidth, maxHeight / image.naturalHeight);
+      fittedImageWidth = image.naturalWidth * scale;
+      setZoom(Number(zoomRange.value), image);
+    };
+    image.addEventListener("load", fit, { once: true });
+    if (image.complete) fit();
+    content.addEventListener("wheel", (event) => {
+      event.preventDefault();
+      setZoom(Number(zoomRange.value) + (event.deltaY < 0 ? 5 : -5), image);
+    }, { passive: false });
+  };
+  zoomOut.addEventListener("click", () => setZoom(Number(zoomRange.value) - 5, content.querySelector("img") || undefined));
+  zoomIn.addEventListener("click", () => setZoom(Number(zoomRange.value) + 5, content.querySelector("img") || undefined));
+  zoomReset.addEventListener("click", () => setZoom(100, content.querySelector("img") || undefined));
+  zoomRange.addEventListener("input", () => setZoom(Number(zoomRange.value), content.querySelector("img") || undefined));
+  zoomBar.append(zoomOut, zoomRange, zoomValue, zoomIn, zoomReset);
+
+  let closed = false;
+  const closePreview = () => {
+    if (closed) return;
+    closed = true;
+    const activeMedia = content.querySelector("video, audio");
+    if (activeMedia instanceof HTMLMediaElement) {
+      activeMedia.pause();
+      activeMedia.removeAttribute("src");
+      activeMedia.load();
+    }
+    overlay.remove();
+    document.removeEventListener("keydown", onPreviewKeyDown);
+    URL.revokeObjectURL(url);
+  };
+  const onPreviewKeyDown = (event: KeyboardEvent) => {
+    if (event.key === "Escape") closePreview();
+  };
+  close.addEventListener("click", closePreview);
+  header.append(title, close);
 
   if (mime.startsWith("image/")) {
-    const img = document.createElement("img");
-    img.src = url;
-    img.alt = filename;
-    media = img;
+    const image = document.createElement("img");
+    image.src = url;
+    image.alt = filename;
+    image.className = "viamucus-preview-image-full";
+    image.style.width = "100%";
+    image.style.maxWidth = "none";
+    image.style.maxHeight = "none";
+    image.style.height = "auto";
+    content.appendChild(image);
+    prepareImageZoom(image);
   } else if (mime.startsWith("video/")) {
     const video = document.createElement("video");
     video.src = url;
     video.controls = true;
+    video.autoplay = false;
+    video.preload = "metadata";
     video.playsInline = true;
-    media = video;
+    video.className = "viamucus-preview-video";
+    video.addEventListener("error", () => {
+      if (closed) return;
+      const notice = document.createElement("p");
+      notice.textContent = "Браузер не смог воспроизвести этот контейнер или видеокодек. Можно скачать файл и открыть его локально.";
+      const download = document.createElement("a");
+      download.href = url;
+      download.download = filename;
+      download.textContent = "Скачать видео";
+      download.className = "viamucus-preview-download-link";
+      content.replaceChildren(notice, download);
+    }, { once: true });
+    content.appendChild(video);
   } else if (mime.startsWith("audio/")) {
     const audio = document.createElement("audio");
     audio.src = url;
     audio.controls = true;
-    media = audio;
+    audio.preload = "metadata";
+    content.appendChild(audio);
   } else if (mime === "application/pdf") {
     const frame = document.createElement("iframe");
     frame.src = url;
     frame.title = filename;
-    media = frame;
+    content.appendChild(frame);
   } else {
-    const message = document.createElement("p");
-    message.textContent = "Для этого формата доступно только скачивание.";
-    media = message;
+    const notice = document.createElement("p");
+    notice.textContent = "Предпросмотр для этого формата недоступен. Файл можно скачать.";
+    const download = document.createElement("a");
+    download.href = url;
+    download.download = filename;
+    download.textContent = "Скачать файл";
+    download.className = "viamucus-preview-download-link";
+    content.append(notice, download);
   }
 
-  content.appendChild(media);
-  dialog.append(header, content);
+  if (mime.startsWith("image/")) dialog.append(header, zoomBar, content);
+  else dialog.append(header, content);
   overlay.appendChild(dialog);
-  overlay.onclick = e => {
-    if (e.target === overlay) close.click();
-  };
+  overlay.addEventListener("click", (event) => {
+    if (event.target === overlay) closePreview();
+  });
   document.body.appendChild(overlay);
+  document.addEventListener("keydown", onPreviewKeyDown);
 }
-
 
 // VIAMUCUS_HASHTAGS_API_V1
 export async function getForumTags(q = "", limit = 15): Promise<ForumTag[]> {
