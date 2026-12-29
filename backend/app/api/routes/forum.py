@@ -1,8 +1,8 @@
-import sqlite3
+﻿import sqlite3
 
 import uuid
 import re
-
+import mimetypes
 from pathlib import Path
 
 from urllib.parse import quote
@@ -1032,7 +1032,7 @@ def create_post(
 
         for mentioned_username in mentioned:
             mentioned_user = db.execute(
-                "SELECT id, username FROM users WHERE username = ? COLLATE NOCASE",
+                "SELECT id, username FROM users WHERE username = ? COLLATE "C"",
                 (mentioned_username,)
             ).fetchone()
 
@@ -1367,6 +1367,21 @@ async def save_forum_attachment(file, entity_type, entity_id, user):
 
 
 
+@router.get("/topics/{topic_id}/attachments")
+def list_topic_attachments(
+    topic_id: int,
+    user: dict = Depends(current_user),
+):
+    """Return topic attachments without incrementing the topic view counter."""
+    with get_db() as db:
+        topic = db.execute(
+            "SELECT id FROM forum_topics WHERE id=?",
+            (topic_id,),
+        ).fetchone()
+        if topic is None:
+            raise HTTPException(404, "Topic not found")
+        return get_attachments(db, topic_id=topic_id)
+
 @router.post("/topics/{topic_id}/attachments", status_code=201)
 
 async def upload_topic_attachment(
@@ -1441,16 +1456,27 @@ def download_forum_attachment(
 
 
 
+                # VIAMUCUS_INLINE_MEDIA_MIME_V2
+        media_type = (
+            row["content_type"]
+            if row["content_type"] and row["content_type"] != "application/octet-stream"
+            else mimetypes.guess_type(row["original_name"])[0] or "application/octet-stream"
+        )
+        if media_type.startswith(("image/", "video/", "audio/")):
+            safe_name = quote(str(row["original_name"]), safe="")
+            return FileResponse(
+                path,
+                media_type=media_type,
+                headers={
+                    "X-Content-Type-Options": "nosniff",
+                    "Content-Disposition": "inline; filename*=UTF-8''" + safe_name,
+                },
+            )
         return FileResponse(
-
             path,
-
-            media_type="application/octet-stream",
-
+            media_type=media_type,
             filename=row["original_name"],
-
-            headers={"X-Content-Type-Options": "nosniff"}
-
+            headers={"X-Content-Type-Options": "nosniff"},
         )
 
 
@@ -1631,7 +1657,7 @@ def _vm_topic_tags(db, topic_id):
         FROM forum_tags t
         JOIN forum_topic_tags r ON r.tag_id=t.id
         WHERE r.topic_id=? AND t.is_blocked=0
-        ORDER BY t.name COLLATE NOCASE
+        ORDER BY LOWER(t.name)
     """, (topic_id,)).fetchall()
     return [dict(row) for row in rows]
 
@@ -1695,7 +1721,7 @@ def get_forum_tags(q: str = "", limit: int = 15, user: dict = Depends(current_us
             WHERE t.is_blocked=0
               AND (?='' OR t.normalized_name LIKE ?)
             GROUP BY t.id
-            ORDER BY usage_count DESC, t.name COLLATE NOCASE
+            ORDER BY usage_count DESC, LOWER(t.name)
             LIMIT ?
         """, (query, f"%{query}%", limit)).fetchall()
 
@@ -1714,7 +1740,7 @@ def get_popular_forum_tags(limit: int = 12, user: dict = Depends(current_user)):
             JOIN forum_topic_tags r ON r.tag_id=t.id
             WHERE t.is_blocked=0
             GROUP BY t.id
-            ORDER BY usage_count DESC, t.name COLLATE NOCASE
+            ORDER BY usage_count DESC, LOWER(t.name)
             LIMIT ?
         """, (limit,)).fetchall()
         return [dict(row) for row in rows]
@@ -1747,7 +1773,7 @@ def get_topic_tags_bulk(topic_ids: str = "", user: dict = Depends(current_user))
             FROM forum_topic_tags r
             JOIN forum_tags t ON t.id=r.tag_id
             WHERE r.topic_id IN ({placeholders}) AND t.is_blocked=0
-            ORDER BY t.name COLLATE NOCASE
+            ORDER BY LOWER(t.name)
         """, ids).fetchall()
 
         for row in rows:
@@ -2045,7 +2071,10 @@ def get_forum_user_directory(
                 ))
             )
         """
-        where_parts = [visibility_clause, """
+        where_parts = [
+            "COALESCE(u.is_deleted, 0)=0 AND u.deletion_scheduled_for IS NULL",
+            visibility_clause,
+            """
             NOT EXISTS (
                 SELECT 1 FROM user_blocks ub
                 WHERE (ub.user_id=? AND ub.blocked_user_id=u.id)
@@ -2157,3 +2186,5 @@ def get_topic_by_slug(
             raise HTTPException(404, "Publication not found")
 
         return topic
+
+

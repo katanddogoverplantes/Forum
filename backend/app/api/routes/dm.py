@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+﻿from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from app.core.database import get_db
@@ -357,7 +357,7 @@ def get_messages(
             FROM dm_messages m
             JOIN users u ON u.id=m.sender_id
             WHERE m.conversation_id=?
-              AND m.id > MAX(?, ?)
+              AND m.id > GREATEST(?, ?)
             ORDER BY m.id ASC
             LIMIT 200
         """, (
@@ -601,3 +601,4 @@ def mark_read(
             "status": "ok",
             "last_read_message_id": safe_id
         }
+
