@@ -38,6 +38,9 @@ class _PgCursorWrapper:
     def fetchone(self) -> Any:
         return self._cursor.fetchone()
 
+    def __iter__(self):
+        return iter(self.fetchall())
+
     def fetchall(self) -> list[Any]:
         return self._cursor.fetchall()
 
