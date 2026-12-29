@@ -1,4 +1,3 @@
-from sqlalchemy import text
 import sqlite3
 
 import uuid
@@ -2030,18 +2029,30 @@ def moderate_forum_tag(
 
 
 def _get_users_columns(db) -> set[str]:
-    bind = db.get_bind()
-    dialect = bind.dialect.name if bind is not None else ""
+    bind = getattr(db, "get_bind", lambda: None)()
+    dialect = getattr(getattr(bind, "dialect", None), "name", "") or ""
+    if not dialect:
+        import os
+        db_url = (os.getenv("DATABASE_URL") or "").lower()
+        if "postgres" in db_url:
+            dialect = "postgresql"
+
     if dialect == "postgresql":
         rows = db.execute(
-            text(
-                "SELECT column_name FROM information_schema.columns "
-                "WHERE table_schema = 'public' AND table_name = 'users'"
-            )
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND table_name = 'users'"
         ).fetchall()
         return {row[0] for row in rows}
-    rows = db.execute(text("PRAGMA table_info(users)")).fetchall()
-    return {row[1] for row in rows}
+
+    try:
+        rows = db.execute("PRAGMA table_info(users)").fetchall()
+        return {row[1] for row in rows}
+    except Exception:
+        rows = db.execute(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND table_name = 'users'"
+        ).fetchall()
+        return {row[0] for row in rows}
 
 
 # VIAMUCUS_DIRECTORY_USERS_V1
