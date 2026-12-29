@@ -328,7 +328,7 @@ def cancel_account_deletion(
             (user["id"],),
         ).fetchone()
         if not row or not row["deletion_scheduled_for"]:
-            raise HTTPException(status_code=409, detail="Для аккаунта нет активного запроса на удаление.")
+            raise HTTPException(status_code=409, detail="???????????? ? ????? email ??? ?????? ??? ??????????")
 
         db.execute(
             """
@@ -385,7 +385,7 @@ def change_email(
             (new_email, user["id"]),
         ).fetchone()
         if existing:
-            raise HTTPException(status_code=409, detail="Этот адрес электронной почты уже используется.")
+            raise HTTPException(status_code=409, detail="???????????? ? ????? email ??? ?????? ??? ??????????")
 
         db.execute(
             "UPDATE users SET email=? WHERE id=? AND COALESCE(is_deleted, 0)=0",
