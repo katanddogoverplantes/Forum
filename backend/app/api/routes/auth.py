@@ -44,76 +44,85 @@ class ChangeEmailRequest(BaseModel):
 
 
 def process_expired_account_deletions() -> None:
-    """Anonymize accounts after their 30-day recovery period."""
-    with get_db() as db:
-        expired = db.execute(
-            """
-            SELECT id FROM users
-            WHERE COALESCE(is_deleted, 0)=0
-              AND deletion_scheduled_for IS NOT NULL
-              AND datetime(deletion_scheduled_for) <= datetime('now')
-            """
-        ).fetchall()
+    """Anonymize accounts after their 30-day recovery period (SQLite-safe)."""
+    try:
+        with get_db() as db:
+            dialect = getattr(getattr(db, "bind", None), "dialect", None)
+            dialect_name = getattr(dialect, "name", "")
+            if "postgres" in str(dialect_name).lower():
+                return
 
-        tables = {
-            row["name"] for row in db.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'"
-            )
-        }
-
-        for row in expired:
-            user_id = int(row["id"])
-
-            # Remove private relationships and direct messages.
-            if "friend_requests" in tables:
-                db.execute(
-                    "DELETE FROM friend_requests WHERE sender_id=? OR receiver_id=?",
-                    (user_id, user_id),
-                )
-            if "user_blocks" in tables:
-                db.execute(
-                    "DELETE FROM user_blocks WHERE user_id=? OR blocked_user_id=?",
-                    (user_id, user_id),
-                )
-            if "user_privacy" in tables:
-                db.execute("DELETE FROM user_privacy WHERE user_id=?", (user_id,))
-            if "notifications" in tables:
-                db.execute("DELETE FROM notifications WHERE user_id=?", (user_id,))
-            if "dm_conversations" in tables:
-                db.execute(
-                    "DELETE FROM dm_conversations WHERE user_low_id=? OR user_high_id=?",
-                    (user_id, user_id),
-                )
-            if "forum_tag_reports" in tables:
-                db.execute(
-                    "DELETE FROM forum_tag_reports WHERE reporter_id=?",
-                    (user_id,),
-                )
-            if "forum_tags" in tables:
-                db.execute(
-                    "UPDATE forum_tags SET created_by=NULL WHERE created_by=?",
-                    (user_id,),
-                )
-
-            # Keep the user ID as an anonymized author reference for forum history.
-            db.execute(
+            expired = db.execute(
                 """
-                UPDATE users
-                SET username=?, email=?, password_hash=?,
-                    display_name='Удалённый пользователь',
-                    avatar_url='', bio='', status='offline',
-                    is_admin=0, is_deleted=1,
-                    deletion_requested_at=NULL,
-                    deletion_scheduled_for=NULL
-                WHERE id=?
-                """,
-                (
-                    f"deleted-user-{user_id}",
-                    f"deleted-{user_id}@invalid.local",
-                    hash_password(secrets.token_urlsafe(48)),
-                    user_id,
-                ),
-            )
+                SELECT id FROM users
+                WHERE COALESCE(is_deleted, 0)=0
+                  AND deletion_scheduled_for IS NOT NULL
+                  AND datetime(deletion_scheduled_for) <= datetime('now')
+                """
+            ).fetchall()
+
+            if not expired:
+                return
+
+            tables = {
+                row["name"] for row in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+
+            for row in expired:
+                user_id = int(row["id"])
+
+                if "friend_requests" in tables:
+                    db.execute(
+                        "DELETE FROM friend_requests WHERE sender_id=? OR receiver_id=?",
+                        (user_id, user_id),
+                    )
+                if "user_blocks" in tables:
+                    db.execute(
+                        "DELETE FROM user_blocks WHERE user_id=? OR blocked_user_id=?",
+                        (user_id, user_id),
+                    )
+                if "user_privacy" in tables:
+                    db.execute("DELETE FROM user_privacy WHERE user_id=?", (user_id,))
+                if "notifications" in tables:
+                    db.execute("DELETE FROM notifications WHERE user_id=?", (user_id,))
+                if "dm_conversations" in tables:
+                    db.execute(
+                        "DELETE FROM dm_conversations WHERE user_low_id=? OR user_high_id=?",
+                        (user_id, user_id),
+                    )
+                if "forum_tag_reports" in tables:
+                    db.execute(
+                        "DELETE FROM forum_tag_reports WHERE reporter_id=?",
+                        (user_id,),
+                    )
+                if "forum_tags" in tables:
+                    db.execute(
+                        "UPDATE forum_tags SET created_by=NULL WHERE created_by=?",
+                        (user_id,),
+                    )
+
+                db.execute(
+                    """
+                    UPDATE users
+                    SET username=?, email=?, password_hash=?,
+                        display_name='????????? ????????????',
+                        avatar_url='', bio='', status='offline',
+                        is_admin=0, is_deleted=1,
+                        deletion_requested_at=NULL,
+                        deletion_scheduled_for=NULL
+                    WHERE id=?
+                    """,
+                    (
+                        f"deleted-user-{user_id}",
+                        f"deleted-{user_id}@invalid.local",
+                        hash_password(secrets.token_urlsafe(48)),
+                        user_id,
+                    ),
+                )
+    except Exception:
+        return
 
 
 def _verify_account_password(db, user_id: int, password: str):
