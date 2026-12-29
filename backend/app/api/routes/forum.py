@@ -1883,8 +1883,8 @@ def set_forum_topic_tags(
         new_tags = sorted(normalized for _, normalized in cleaned)
         tags_changed = old_tags != new_tags
         created_recently = db.execute(
-            "SELECT datetime(?) >= datetime('now', '-2 minutes')",
-            (topic["created_at"],),
+            "SELECT (?::timestamptz) >= (CURRENT_TIMESTAMP - INTERVAL '2 minutes')",
+            (str(topic["created_at"]),),
         ).fetchone()[0]
         is_initial_tag_assignment = bool(
             not data.mark_edited and not topic["edited_at"] and created_recently
