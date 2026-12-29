@@ -1,3 +1,4 @@
+from sqlalchemy import text
 import sqlite3
 
 import uuid
@@ -2028,8 +2029,24 @@ def moderate_forum_tag(
 
 
 
+def _get_users_columns(db) -> set[str]:
+    bind = db.get_bind()
+    dialect = bind.dialect.name if bind is not None else ""
+    if dialect == "postgresql":
+        rows = db.execute(
+            text(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = 'public' AND table_name = 'users'"
+            )
+        ).fetchall()
+        return {row[0] for row in rows}
+    rows = db.execute(text("PRAGMA table_info(users)")).fetchall()
+    return {row[1] for row in rows}
+
+
 # VIAMUCUS_DIRECTORY_USERS_V1
 @router.get("/directory/users")
+
 def get_forum_user_directory(
     q: str = "",
     limit: int = 200,
@@ -2040,9 +2057,7 @@ def get_forum_user_directory(
     offset = max(0, offset)
 
     with get_db() as db:
-        columns = {
-            row[1] for row in db.execute("PRAGMA table_info(users)").fetchall()
-        }
+        columns = _get_users_columns(db)
 
         if not {"id", "username"}.issubset(columns):
             raise HTTPException(500, "Неизвестная структура таблицы пользователей")
@@ -2186,5 +2201,3 @@ def get_topic_by_slug(
             raise HTTPException(404, "Publication not found")
 
         return topic
-
-
