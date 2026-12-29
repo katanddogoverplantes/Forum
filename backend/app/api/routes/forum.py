@@ -426,6 +426,23 @@ def _vm_inserted_id(db, cursor, table_name: str):
     return None
 
 
+
+def _vm_scalar_int(row, default: int = 0) -> int:
+    if row is None:
+        return default
+    if isinstance(row, dict):
+        for k in ("cnt", "count", "scalar"):
+            if k in row and row[k] is not None:
+                return int(row[k])
+        vals = list(row.values())
+        return int(vals[0]) if vals and vals[0] is not None else default
+    try:
+        val = row[0]
+        return int(val) if val is not None else default
+    except Exception:
+        return default
+
+
 def get_topic(db, topic_id):
 
     topic = db.execute("""
@@ -1889,7 +1906,7 @@ def set_forum_topic_tags(
         created_recently = db.execute(
             "SELECT (?::timestamptz) >= (CURRENT_TIMESTAMP - INTERVAL '2 minutes')",
             (str(topic["created_at"]),),
-        ).fetchone()[0]
+        ).fetchone()
         is_initial_tag_assignment = bool(
             not data.mark_edited and not topic["edited_at"] and created_recently
         )
@@ -1947,7 +1964,7 @@ def get_topics_by_tag(
         total = db.execute(
             f"SELECT COUNT(*) FROM forum_topics t WHERE {where_sql}",
             params
-        ).fetchone()[0]
+        ).fetchone()
 
         rows = db.execute(f"""
             SELECT
