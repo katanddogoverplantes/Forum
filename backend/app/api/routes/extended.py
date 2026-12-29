@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 from app.core.database import get_db, DATABASE_PATH
 from app.api.routes.auth import current_user
 
-router = APIRouter(tags=["VIAMUCUS Extended Features"])
+router = APIRouter(tags=["COMIND SOON Extended Features"])
 
 def init_extended():
     with get_db() as db:
@@ -241,7 +241,9 @@ def get_public_profile(username: str, user=Depends(current_user)):
         row = db.execute("""
             SELECT id, username, display_name, avatar_url, bio, status, created_at
             FROM users
-            WHERE username = ? COLLATE NOCASE
+            WHERE LOWER(username) = LOWER(?)
+              AND COALESCE(is_deleted, 0)=0
+              AND deletion_scheduled_for IS NULL
         """, (username,)).fetchone()
         if row is None:
             raise HTTPException(404, "Пользователь не найден")
@@ -260,7 +262,11 @@ def get_public_profile(username: str, user=Depends(current_user)):
 def get_public_profile_friends(username: str, user=Depends(current_user)):
     with get_db() as db:
         profile_user = db.execute(
-            "SELECT id FROM users WHERE username=? COLLATE NOCASE", (username,)
+            """SELECT id FROM users
+               WHERE LOWER(username) = LOWER(?)
+                 AND COALESCE(is_deleted, 0)=0
+                 AND deletion_scheduled_for IS NULL""",
+            (username,)
         ).fetchone()
         if profile_user is None:
             raise HTTPException(404, "Пользователь не найден")
@@ -350,7 +356,9 @@ def search(q: str = Query(min_length=2, max_length=100), user=Depends(current_us
             SELECT u.id, u.username, u.display_name, u.avatar_url
             FROM users u
             LEFT JOIN user_privacy up ON up.user_id=u.id
-            WHERE (
+            WHERE COALESCE(u.is_deleted, 0)=0
+              AND u.deletion_scheduled_for IS NULL
+              AND (
                 up.user_id IS NULL
                 OR up.profile_visibility='everyone'
                 OR u.id=?
@@ -483,6 +491,8 @@ def get_friends(user=Depends(current_user)):
             LEFT JOIN user_privacy up ON up.user_id=u.id
             WHERE (fr.sender_id = ? OR fr.receiver_id = ?)
               AND fr.status = 'accepted'
+              AND COALESCE(u.is_deleted, 0)=0
+              AND u.deletion_scheduled_for IS NULL
             ORDER BY u.username COLLATE NOCASE
         """, (uid, uid, uid))]
 
@@ -494,6 +504,8 @@ def get_friends(user=Depends(current_user)):
             JOIN users u ON u.id = fr.sender_id
             LEFT JOIN user_privacy up ON up.user_id=u.id
             WHERE fr.receiver_id = ? AND fr.status = 'pending'
+              AND COALESCE(u.is_deleted, 0)=0
+              AND u.deletion_scheduled_for IS NULL
             ORDER BY fr.id DESC
         """, (uid,))]
 
@@ -505,6 +517,8 @@ def get_friends(user=Depends(current_user)):
             JOIN users u ON u.id = fr.receiver_id
             LEFT JOIN user_privacy up ON up.user_id=u.id
             WHERE fr.sender_id = ? AND fr.status = 'pending'
+              AND COALESCE(u.is_deleted, 0)=0
+              AND u.deletion_scheduled_for IS NULL
             ORDER BY fr.id DESC
         """, (uid,))]
 
@@ -515,7 +529,10 @@ def get_friends(user=Depends(current_user)):
 def create_friend_request(data: FriendRequestCreate, user=Depends(current_user)):
     with get_db() as db:
         target = db.execute(
-            "SELECT id, username FROM users WHERE username = ? COLLATE NOCASE",
+            """SELECT id, username FROM users
+               WHERE LOWER(username) = LOWER(?)
+                 AND COALESCE(is_deleted, 0)=0
+                 AND deletion_scheduled_for IS NULL""",
             (data.username.strip(),),
         ).fetchone()
 

@@ -691,7 +691,7 @@ def topic_detail(
                VALUES (?, ?, date('now'))""",
             (topic_id, user["id"]),
         )
-        if viewed.rowcount:
+        if getattr(viewed, 'rowcount', 0):
             db.execute(
                 "UPDATE forum_topics SET views=views+1 WHERE id=?",
                 (topic_id,),
@@ -1834,7 +1834,7 @@ def set_forum_topic_tags(
             if tag is None:
                 created_count = db.execute("""
                     SELECT COUNT(*) FROM forum_tags
-                    WHERE created_by=? AND created_at >= datetime('now', '-1 day')
+                    WHERE created_by=? AND created_at >= (CURRENT_TIMESTAMP - INTERVAL '1 day')
                 """, (user["id"],)).fetchone()[0]
 
                 if created_count >= 12:
