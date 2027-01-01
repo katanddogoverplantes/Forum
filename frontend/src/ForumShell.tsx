@@ -857,29 +857,7 @@ export default function ForumShell({
     setNewFiles((prev) => prev.filter((_, i) => i !== idx));
   };
   const [removedAttachmentIds, setRemovedAttachmentIds] = useState<number[]>([]);
-  const toggleRemoveAttachment = (attachmentId: number) => {
-    setRemovedAttachmentIds((prev) =>
-      prev.includes(attachmentId) ? prev.filter((id) => id !== attachmentId) : [...prev, attachmentId]
-    );
-  };
-  const deleteAttachmentNow = async (attachmentId: number) => {
-    setSaving(true);
-    setError("");
-    try {
-      await api.deleteForumAttachment(attachmentId);
-      setRemovedAttachmentIds((prev) => prev.filter((id) => id !== attachmentId));
-      if (activeTopicId) {
-        await openTopic(activeTopicId);
-      }
-      await loadTopics();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "?? ??????? ??????? ????????");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const [replyFiles, setReplyFiles] = useState<File[]>([]);
+const [replyFiles, setReplyFiles] = useState<File[]>([]);
   const [editTitle, setEditTitle] = useState("");
   const [editContent, setEditContent] = useState("");
   const [editPostContent, setEditPostContent] = useState("");
@@ -1875,7 +1853,7 @@ export default function ForumShell({
         content: normalizeRichText(newText).trim(),
       });
       if (!topic || typeof topic.id !== "number") {
-        throw new Error("?????? ?? ?????? ID ????????? ????.");
+        throw new Error("?? ??????? ?????????? ID ????????.");
       }
       await setForumTopicTags(topic.id, parseForumHashtags(newTags), false);
       setNewTags("");
@@ -2808,7 +2786,7 @@ export default function ForumShell({
                     setNewFiles((page === "articles" ? chosen.filter((file) => file.type.startsWith("image/") || file.type.startsWith("video/")) : chosen).slice(0, 5));
                   }}
                 />
-                {newFiles.length > 0 && <small>Выбрано {newFiles.length} {page === "articles" ? "медиафайлов" : "файлов"}. Перед публикацией можно проверить фото и видео.</small>}
+                {newFiles.length > 0 && (<><div>{newFiles.map((f, i) => (<span key={`${f.name}-${i}`}>{f.name} <button type="button" onClick={() => removePendingNewFile(i)}>Удалить файл</button></span>))}</div><small>Выбрано {newFiles.length} {page === "articles" ? "медиафайлов" : "файлов"}. Перед публикацией можно проверить фото и видео.</small></>)}
               </label>
               {page === "articles" && (
                 <SelectedImagePreviews
@@ -3624,11 +3602,4 @@ export default function ForumShell({
       </div>
     </main>
   );
-}
-
-
-
-
-export async function deleteForumAttachment(attachmentId: number): Promise<void> {
-  await requestJson(`/api/forum/attachments/${attachmentId}`, { method: "DELETE" });
 }

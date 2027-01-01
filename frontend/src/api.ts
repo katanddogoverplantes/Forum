@@ -179,6 +179,17 @@ export type Report = {
   created_at: string;
 };
 
+function getAuthToken(): string {
+  return (
+    localStorage.getItem("comind_access_token") ||
+    localStorage.getItem("token") ||
+    localStorage.getItem("access_token") ||
+    ""
+  );
+}
+
+const unsupportedTopicAttachments = new Set<number>();
+
 async function request<T>(
   path: string,
   options: RequestInit = {},
@@ -186,11 +197,11 @@ async function request<T>(
   const headers = new Headers(options.headers);
   headers.set("Accept", "application/json");
 
-  if (options.body !== undefined && options.body !== null) {
+  if (options.body !== undefined && options.body !== null && !(options.body instanceof FormData)) {
     headers.set("Content-Type", "application/json");
   }
 
-  const token = localStorage.getItem("comind_access_token");
+  const token = getAuthToken();
   if (token) headers.set("Authorization", `Bearer ${token}`);
 
   let response: Response;
@@ -565,8 +576,23 @@ export const api = {
     return request(`/api/forum/topics/${id}`);
   },
 
-  getForumTopicAttachments(id: number): Promise<ForumAttachment[]> {
-    return request(`/api/forum/topics/${id}/attachments`);
+  async getForumTopicAttachments(id: number): Promise<ForumAttachment[]> {
+    if (unsupportedTopicAttachments.has(id)) return [];
+    try {
+      return await request(`/api/forum/topics/${id}/attachments`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      if (
+        msg.includes("401") ||
+        msg.includes("403") ||
+        msg.includes("404") ||
+        msg.includes("415")
+      ) {
+        unsupportedTopicAttachments.add(id);
+        return [];
+      }
+      throw err;
+    }
   },
 
   getForumTopicBySlug(slug: string): Promise<ForumTopic> {
@@ -638,7 +664,7 @@ export const api = {
     id: number,
     file: File,
   ): Promise<ForumAttachment> {
-    const token = localStorage.getItem("comind_access_token");
+    const token = getAuthToken();
     const form = new FormData();
     form.append("file", file);
 
@@ -666,7 +692,7 @@ export const api = {
   },
 
   async downloadForumAttachment(id: number, filename: string): Promise<void> {
-    const token = localStorage.getItem("comind_access_token");
+    const token = getAuthToken();
     const response = await fetch(`${API_URL}/api/forum/attachments/${id}/download`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
@@ -977,4 +1003,17 @@ export function getForumUsers(
   if (q) params.set("q", q);
 
   return request(`/api/forum/directory/users?${params.toString()}`);
+}
+
+
+export async function deleteForumAttachment(attachmentId: number): Promise<void> {
+  const base = (import.meta.env.VITE_API_URL || import.meta.env.VITE_API_BASE || "https://viamucus-api.onrender.com").replace(/\/+$/, "");
+  const token = getAuthToken();
+  const res = await fetch(`${base}/api/forum/attachments/${attachmentId}`, {
+    method: "DELETE",
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+  });
+  if (!res.ok) {
+    throw new Error(`\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0443\u0434\u0430\u043b\u0438\u0442\u044c \u0432\u043b\u043e\u0436\u0435\u043d\u0438\u0435 (${res.status})`);
+  }
 }

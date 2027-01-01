@@ -3,6 +3,12 @@ import { API_URL, api, previewForumAttachment } from "./api";
 
 type Attachment = Record<string, unknown>;
 
+const failedAttachmentIds = new Set<number>();
+function markAttachmentFailed(id: number) {
+  if (id > 0) failedAttachmentIds.add(id);
+}
+
+
 function field(file: Attachment, names: string[]): string {
   for (const name of names) {
     const value = file[name];
@@ -117,29 +123,20 @@ export function ForumAttachmentPreview({
 
   async function loadVideoPreview(file: Attachment) {
     const id = fileId(file);
-    if (videoMedia[id] || videoLoading[id] || videoLoadStartedRef.current.has(id)) return;
-    videoLoadStartedRef.current.add(id);
-    setVideoLoading((current) => ({ ...current, [id]: true }));
-    setVideoErrors((current) => ({ ...current, [id]: "" }));
+    if (id <= 0 || failedAttachmentIds.has(id)) return;
     try {
-      const response = await fetch(
-        `${API_URL.replace(/\/+$/, "")}/api/forum/attachments/${id}/download`,
-        { headers: authHeaders(), cache: "no-store" }
-      );
-      if (!response.ok) throw new Error(`Не удалось загрузить видео для предпросмотра (HTTP ${response.status}).`);
-      const responseMime = (response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
-      if (responseMime === "application/json" || responseMime.startsWith("text/")) {
-        throw new Error("Сервер вернул не видеофайл. Проверьте MIME-тип вложения.");
+      const url = `${API_URL.replace(/\/+$/, "")}/api/forum/attachments/${id}/download`;
+      const res = await fetch(url, { headers: authHeaders() });
+      if (!res.ok) {
+        markAttachmentFailed(id);
+        return;
       }
-      const blob = usableMediaBlob(await response.blob(), file);
-      if (!blob.type.startsWith("video/")) throw new Error("Не удалось определить формат видеофайла.");
-      const url = URL.createObjectURL(blob);
-      videoUrlsRef.current.push(url);
-      setVideoMedia((current) => ({ ...current, [id]: url }));
-    } catch (error) {
-      setVideoErrors((current) => ({ ...current, [id]: error instanceof Error ? error.message : "Не удалось открыть видео." }));
-    } finally {
-      setVideoLoading((current) => ({ ...current, [id]: false }));
+      const blob = await res.blob();
+      const usable = usableMediaBlob(blob, file);
+      const objectUrl = URL.createObjectURL(usable);
+      setVideoMedia((prev: any) => ({ ...prev, [id]: objectUrl }));
+    } catch {
+      markAttachmentFailed(id);
     }
   }
 
@@ -184,13 +181,19 @@ export function ForumAttachmentPreview({
 
         if (kind !== "image" && kind !== "audio") continue;
 
+        const id = fileId(file);
+        if (id <= 0 || failedAttachmentIds.has(id)) continue;
+
         try {
           const response = await fetch(
-            `${API_URL.replace(/\/+$/, "")}/api/forum/attachments/${fileId(file)}/download`,
+            `${API_URL.replace(/\/+$/, "")}/api/forum/attachments/${id}/download`,
             { headers: authHeaders() }
           );
 
-          if (!response.ok) continue;
+          if (!response.ok) {
+            markAttachmentFailed(id);
+            continue;
+          }
 
           const blob = usableMediaBlob(await response.blob(), file);
           const url = URL.createObjectURL(blob);
@@ -201,9 +204,9 @@ export function ForumAttachmentPreview({
           }
 
           urls.push(url);
-          loaded[fileId(file)] = url;
-        } catch (error) {
-          console.error("Ошибка загрузки медиа VIAMUCUS:", error);
+          loaded[id] = url;
+        } catch {
+          markAttachmentFailed(id);
         }
       }
 
@@ -338,22 +341,26 @@ export function ForumAttachmentPreview({
 
 export function TopicAttachmentPreview({ topicId, showVideoPreview = false }: { topicId: number; showVideoPreview?: boolean }) {
   const [attachments, setAttachments] = useState<Attachment[]>([]);
-
+  const [loaded, setLoaded] = useState(false);
   useEffect(() => {
     let active = true;
-
+    setLoaded(false);
     api.getForumTopicAttachments(topicId)
       .then((items) => {
-        if (active) setAttachments(items as unknown as Attachment[]);
+        if (active) setAttachments(Array.isArray(items) ? (items as unknown as Attachment[]) : []);
       })
-      .catch(error => console.error("Вложения темы:", error));
-
-    return () => {
-      active = false;
-    };
+      .catch(() => {
+        if (active) setAttachments([]);
+      })
+      .finally(() => {
+        if (active) setLoaded(true);
+      });
+    return () => { active = false; };
   }, [topicId]);
-
-  return <ForumAttachmentPreview attachments={attachments} showVideoPreview={showVideoPreview} />;
+  if (!loaded && attachments.length === 0) return null;
+  const visible = attachments.filter((f) => !failedAttachmentIds.has(fileId(f)));
+  if (visible.length === 0) return null;
+  return <ForumAttachmentPreview attachments={visible} showVideoPreview={showVideoPreview} />;
 }
 
 export function HomeForumAttachmentFeed() {
