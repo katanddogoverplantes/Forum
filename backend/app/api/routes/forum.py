@@ -320,16 +320,29 @@ UPLOAD_DIR = Path(__file__).resolve().parents[3] / "uploads" / "forum"
 
 
 ALLOWED_EXTENSIONS = {
-
-    ".jpg", ".jpeg", ".png", ".gif", ".webp",
-
-    ".pdf", ".txt", ".doc", ".docx", ".xls", ".xlsx",
-
-    ".ppt", ".pptx", ".zip",
-
-    ".mp3", ".wav", ".ogg", ".mp4", ".webm", ".mov"
-
-    ".odt", ".ods", ".odp",
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".gif",
+    ".webp",
+    ".pdf",
+    ".txt",
+    ".doc",
+    ".docx",
+    ".xls",
+    ".xlsx",
+    ".ppt",
+    ".pptx",
+    ".zip",
+    ".mp3",
+    ".wav",
+    ".ogg",
+    ".mp4",
+    ".webm",
+    ".mov",
+    ".odt",
+    ".ods",
+    ".odp",
 }
 
 
