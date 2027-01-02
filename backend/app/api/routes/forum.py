@@ -11,7 +11,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
 
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 
 from pydantic import BaseModel, Field
 
@@ -316,6 +316,12 @@ MAX_FILE_SIZE = 15 * 1024 * 1024
 MAX_ATTACHMENTS = 5
 
 UPLOAD_DIR = Path(__file__).resolve().parents[3] / "uploads" / "forum"
+from app.storage_r2 import (
+    delete_attachment_from_r2,
+    get_attachment_object,
+    is_r2_configured,
+    upload_attachment_to_r2,
+)
 
 
 
@@ -418,7 +424,7 @@ def remove_attachment_files(db, column, entity_id):
 
         try:
 
-            (UPLOAD_DIR / row["stored_name"]).unlink(missing_ok=True)
+            delete_attachment_from_r2(row["stored_name"]) if str(row["stored_name"] or "").startswith("r2:") else (UPLOAD_DIR / row["stored_name"]).unlink(missing_ok=True)
 
         except OSError:
 
@@ -1355,11 +1361,12 @@ async def save_forum_attachment(file, entity_type, entity_id, user):
 
 
 
-    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-
-    destination = UPLOAD_DIR / stored_name
-
-    destination.write_bytes(content)
+    if is_r2_configured():
+        stored_name = upload_attachment_to_r2(content, content_type, suffix)
+    else:
+        UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        destination = UPLOAD_DIR / stored_name
+        destination.write_bytes(content)
 
 
 
@@ -1494,35 +1501,42 @@ def download_forum_attachment(
 
 
 
-        path = UPLOAD_DIR / row["stored_name"]
-
-        if not path.is_file():
-
-            raise HTTPException(404, "Файл отсутствует на сервере")
-
-
-
-                # VIAMUCUS_INLINE_MEDIA_MIME_V2
+        stored_name = row["stored_name"] or ""
         media_type = (
             row["content_type"]
             if row["content_type"] and row["content_type"] != "application/octet-stream"
             else mimetypes.guess_type(row["original_name"])[0] or "application/octet-stream"
         )
-        if media_type.startswith(("image/", "video/", "audio/")):
-            safe_name = quote(str(row["original_name"]), safe="")
-            return FileResponse(
-                path,
+        safe_name = quote(str(row["original_name"]), safe="")
+        disposition = (
+            f"inline; filename*=UTF-8''{safe_name}"
+            if media_type.startswith(("image/", "video/", "audio/"))
+            else f"attachment; filename*=UTF-8''{safe_name}"
+        )
+        if stored_name.startswith("r2:"):
+            r2_obj = get_attachment_object(stored_name)
+            if r2_obj is None:
+                raise HTTPException(404, "???? ??????????? ?? ???????")
+            body = r2_obj["Body"]
+            return StreamingResponse(
+                body.iter_chunks(),
                 media_type=media_type,
                 headers={
                     "X-Content-Type-Options": "nosniff",
-                    "Content-Disposition": "inline; filename*=UTF-8''" + safe_name,
+                    "Content-Disposition": disposition,
                 },
             )
+        path = UPLOAD_DIR / stored_name
+        if not path.is_file():
+            raise HTTPException(404, "???? ??????????? ?? ???????")
         return FileResponse(
             path,
             media_type=media_type,
             filename=row["original_name"],
-            headers={"X-Content-Type-Options": "nosniff"},
+            headers={
+                "X-Content-Type-Options": "nosniff",
+                "Content-Disposition": disposition,
+            },
         )
 
 
@@ -1579,7 +1593,7 @@ def delete_forum_attachment(
 
 
 
-        (UPLOAD_DIR / row["stored_name"]).unlink(missing_ok=True)
+        delete_attachment_from_r2(row["stored_name"]) if str(row["stored_name"] or "").startswith("r2:") else (UPLOAD_DIR / row["stored_name"]).unlink(missing_ok=True)
 
         db.execute("DELETE FROM forum_attachments WHERE id=?", (attachment_id,))
 
