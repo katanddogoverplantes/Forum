@@ -87,3 +87,10 @@ def database_health():
         "status": "ok",
         "database": "postgres" if os.getenv("DATABASE_URL") else "sqlite",
     }
+
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(request, exc):
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
